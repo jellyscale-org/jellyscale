@@ -140,7 +140,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[24h])) or vector(0)",
+          "expr": "sum(sum_over_time(((jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[24h:15s])) or vector(0)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -205,7 +207,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}[24h])) or vector(0)",
+          "expr": "sum(sum_over_time(((jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} - ((0 * jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} unless jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} * 1)[24h:15s])) or vector(0)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -270,7 +274,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[24h])) or vector(0)",
+          "expr": "sum(sum_over_time(((jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[24h:15s])) or vector(0)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -507,7 +513,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_store_failures_total{namespace=~\"$namespace\"}[24h])) or vector(0)",
+          "expr": "sum(sum_over_time(((jellyscale_store_failures_total{namespace=~\"$namespace\"} - ((0 * jellyscale_store_failures_total{namespace=~\"$namespace\"} unless jellyscale_store_failures_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_store_failures_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_store_failures_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_store_failures_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_store_failures_total{namespace=~\"$namespace\"} * 1)[24h:15s])) or vector(0)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -675,7 +683,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (reason, cause) (sum_over_time(((jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -722,7 +730,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (increase(jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason) (sum_over_time(((jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} - ((0 * jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} unless jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_segment_requests_refused_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "{{reason}}"
         }
       ],
@@ -769,7 +777,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result) (increase(jellyscale_play_capped_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (result) (sum_over_time(((jellyscale_play_capped_total{namespace=~\"$namespace\"} - ((0 * jellyscale_play_capped_total{namespace=~\"$namespace\"} unless jellyscale_play_capped_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_play_capped_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_play_capped_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_play_capped_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_play_capped_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{result}}"
         }
       ],
@@ -816,7 +824,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (reason, cause) (sum_over_time(((jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -863,7 +871,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind) (increase(jellyscale_segment_stalls_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (kind) (sum_over_time(((jellyscale_segment_stalls_total{namespace=~\"$namespace\"} - ((0 * jellyscale_segment_stalls_total{namespace=~\"$namespace\"} unless jellyscale_segment_stalls_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_segment_stalls_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_segment_stalls_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_segment_stalls_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_segment_stalls_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "segment stall ({{kind}})"
         },
         {
@@ -872,7 +880,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (event, cause) (increase(jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval]))",
+          "expr": "sum by (event, cause) (sum_over_time(((jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "recovery {{event}} ({{cause}})"
         },
         {
@@ -881,7 +889,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (cause) (increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval]))",
+          "expr": "sum by (cause) (sum_over_time(((jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} - ((0 * jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} unless jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}) >= 0) or jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "fell behind ({{cause}})"
         },
         {
@@ -890,7 +898,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"} - ((0 * jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"} unless jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_playback_held_after_warning_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "held >4s after warning"
         },
         {
@@ -899,7 +907,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (counted) (increase(jellyscale_conversion_stalls_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (counted) (sum_over_time(((jellyscale_conversion_stalls_total{namespace=~\"$namespace\"} - ((0 * jellyscale_conversion_stalls_total{namespace=~\"$namespace\"} unless jellyscale_conversion_stalls_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_conversion_stalls_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_conversion_stalls_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_conversion_stalls_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_conversion_stalls_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "conversion stall (counted={{counted}})"
         },
         {
@@ -908,7 +916,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"} - ((0 * jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"} unless jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_copy_fallbacks_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "copy fallback"
         }
       ],
@@ -1012,7 +1020,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, outcome) (rate(jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (source, outcome) (sum_over_time(((jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"} - ((0 * jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"} unless jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"}) >= 0) or jellyscale_segment_wait_seconds_count{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]) * 1000 / $__rate_interval_ms) or on() vector(0)",
           "legendFormat": "{{source}} ({{outcome}})"
         }
       ],
@@ -1856,7 +1864,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind, decode, encode) (increase(jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (kind, decode, encode) (sum_over_time(((jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"} unless jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_jobs_hardware_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "{{kind}} decode={{decode}} encode={{encode}}"
         }
       ],
@@ -1903,7 +1911,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"} unless jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_jobs_started_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "started"
         },
         {
@@ -1912,7 +1920,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result, cause) (increase(jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (result, cause) (sum_over_time(((jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"} unless jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_jobs_ended_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "ended {{result}} ({{cause}})"
         }
       ],
@@ -2007,7 +2015,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, capacity) (increase(jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (reason, capacity) (sum_over_time(((jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"} unless jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_unhelped_jobs_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "unhelped {{reason}} ({{capacity}})"
         },
         {
@@ -2016,7 +2024,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (what) (increase(jellyscale_transcode_reaped_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (what) (sum_over_time(((jellyscale_transcode_reaped_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_reaped_total{namespace=~\"$namespace\"} unless jellyscale_transcode_reaped_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_reaped_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_reaped_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_reaped_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_reaped_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "reaped {{what}}"
         },
         {
@@ -2025,7 +2033,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"} - ((0 * jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"} unless jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_conversion_early_starts_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "early starts"
         }
       ],
@@ -2133,7 +2141,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, operation, result) (rate(jellyscale_store_requests_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location, operation, result) (sum_over_time(((jellyscale_store_requests_total{namespace=~\"$namespace\"} - ((0 * jellyscale_store_requests_total{namespace=~\"$namespace\"} unless jellyscale_store_requests_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_store_requests_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_store_requests_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_store_requests_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_store_requests_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]) * 1000 / $__rate_interval_ms) or on() vector(0)",
           "legendFormat": "{{location}} {{operation}} ({{result}})"
         }
       ],
@@ -2181,7 +2189,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, operation, cause) (increase(jellyscale_store_failures_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location, operation, cause) (sum_over_time(((jellyscale_store_failures_total{namespace=~\"$namespace\"} - ((0 * jellyscale_store_failures_total{namespace=~\"$namespace\"} unless jellyscale_store_failures_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_store_failures_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_store_failures_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_store_failures_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_store_failures_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{location}} {{operation}} ({{cause}})"
         }
       ],
@@ -2228,7 +2236,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_store_retries_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location) (sum_over_time(((jellyscale_store_retries_total{namespace=~\"$namespace\"} - ((0 * jellyscale_store_retries_total{namespace=~\"$namespace\"} unless jellyscale_store_retries_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_store_retries_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_store_retries_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_store_retries_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_store_retries_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "retry {{location}}"
         },
         {
@@ -2237,7 +2245,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, cause) (increase(jellyscale_store_upload_failures_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location, cause) (sum_over_time(((jellyscale_store_upload_failures_total{namespace=~\"$namespace\"} - ((0 * jellyscale_store_upload_failures_total{namespace=~\"$namespace\"} unless jellyscale_store_upload_failures_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_store_upload_failures_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_store_upload_failures_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_store_upload_failures_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_store_upload_failures_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "upload fail {{location}} ({{cause}})"
         }
       ],
@@ -2350,7 +2358,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location, result) (increase(jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location, result) (sum_over_time(((jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"} - ((0 * jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"} unless jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_transcode_check_opens_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{location}} ({{result}})"
         }
       ],
@@ -2466,7 +2474,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (increase(jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (outcome) (sum_over_time(((jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"} - ((0 * jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"} unless jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_prepared_outcomes_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{outcome}}"
         }
       ],
@@ -2616,7 +2624,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (path, result) (increase(jellyscale_text_derivations_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (path, result) (sum_over_time(((jellyscale_text_derivations_total{namespace=~\"$namespace\"} - ((0 * jellyscale_text_derivations_total{namespace=~\"$namespace\"} unless jellyscale_text_derivations_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_text_derivations_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_text_derivations_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_text_derivations_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_text_derivations_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{path}} ({{result}})"
         }
       ],
@@ -2942,7 +2950,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_watch_overflows_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location) (sum_over_time(((jellyscale_watch_overflows_total{namespace=~\"$namespace\"} - ((0 * jellyscale_watch_overflows_total{namespace=~\"$namespace\"} unless jellyscale_watch_overflows_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_watch_overflows_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_watch_overflows_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_watch_overflows_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_watch_overflows_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{location}} overflows"
         },
         {
@@ -2951,7 +2959,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_watch_retries_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (location) (sum_over_time(((jellyscale_watch_retries_total{namespace=~\"$namespace\"} - ((0 * jellyscale_watch_retries_total{namespace=~\"$namespace\"} unless jellyscale_watch_retries_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_watch_retries_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_watch_retries_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_watch_retries_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_watch_retries_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "{{location}} retries"
         }
       ],
@@ -2998,7 +3006,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (endpoint, result) (increase(jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (endpoint, result) (sum_over_time(((jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"} - ((0 * jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"} unless jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_discovery_hint_requests_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "request {{endpoint}} ({{result}})"
         },
         {
@@ -3007,7 +3015,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (location) (increase(jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (location) (sum_over_time(((jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"} - ((0 * jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"} unless jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_discovery_hints_accepted_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "hints accepted ({{location}})"
         }
       ],
@@ -3054,7 +3062,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (increase(jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (reason) (sum_over_time(((jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"} - ((0 * jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"} unless jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_discovery_hint_refusals_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s])) or on() vector(0)",
           "legendFormat": "{{reason}}"
         }
       ],
@@ -3227,7 +3235,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_db_outages_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_db_outages_total{namespace=~\"$namespace\"} - ((0 * jellyscale_db_outages_total{namespace=~\"$namespace\"} unless jellyscale_db_outages_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_db_outages_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_db_outages_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_db_outages_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_db_outages_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "outages"
         },
         {
@@ -3236,7 +3244,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_db_recoveries_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_db_recoveries_total{namespace=~\"$namespace\"} - ((0 * jellyscale_db_recoveries_total{namespace=~\"$namespace\"} unless jellyscale_db_recoveries_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_db_recoveries_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_db_recoveries_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_db_recoveries_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_db_recoveries_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "recoveries"
         },
         {
@@ -3245,7 +3253,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_playback_database_retries_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_playback_database_retries_total{namespace=~\"$namespace\"} - ((0 * jellyscale_playback_database_retries_total{namespace=~\"$namespace\"} unless jellyscale_playback_database_retries_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_playback_database_retries_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_playback_database_retries_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_playback_database_retries_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_playback_database_retries_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "playback DB retries"
         }
       ],
@@ -3301,7 +3309,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(sum_over_time(((jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"} - ((0 * jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"} unless jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"} offset 15s) and on (instance, job) jellyscale_db_pool_max_connections{namespace=~\"$namespace\"} offset 15s or last_over_time(jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"}[1d] offset 15s) unless on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 unless abs(process_start_time_seconds{namespace=~\"$namespace\"} - last_over_time(process_start_time_seconds{namespace=~\"$namespace\"}[5m] offset 15s)) < 5) or 0 * jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"} and on (instance, job) (process_start_time_seconds{namespace=~\"$namespace\"} > time() - 300 or last_over_time(jellyscale_db_pool_max_connections{namespace=~\"$namespace\"}[5m] offset 15s)) or jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"}) >= 0) or jellyscale_db_outage_seconds_total{namespace=~\"$namespace\"} * 1)[$__rate_interval:15s]))",
           "legendFormat": "outage seconds"
         }
       ],
