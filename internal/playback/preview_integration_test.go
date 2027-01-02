@@ -47,7 +47,7 @@ func (deploy *rig) wantPreviewed(what, title string, device, wishes map[string]a
 	if played.VersionID != previewed.VersionID {
 		deploy.t.Errorf("%s: previews version %s, plays %s", what, previewed.VersionID, played.VersionID)
 	}
-	// Play's answer leaves some sounds unnamed; its plan names what the link sends.
+	// Play's answer leaves the default unnamed; its plan names what the link sends.
 	played.SelectedAudioTrackID = deploy.soundSent(played.ID)
 	wantKept(deploy.t, what+", played", played, sound, subtitle, choice)
 }
@@ -128,6 +128,32 @@ func TestPlayabilityPreviewsWhatPlayThenUses(t *testing.T) {
 	versions := strings.TrimRight(string(plain.body), "}\n")
 	if !strings.HasPrefix(string(asked.body), versions) {
 		t.Errorf("asking changed the versions list: %s, was %s", asked.body, plain.body)
+	}
+}
+
+// A sound sent in place of the file's default is named by Play's answer, as by
+// the preview and the delivery, though nothing asked for it.
+func TestPlayNamesASecondSoundItSendsUnasked(t *testing.T) {
+	deploy := started(t, map[string][]byte{
+		"Second Reef (2004).mkv": titledTracks(t, ".mkv", "320x180", []string{"eng", "eng"}, nil,
+			"-c:a:0", "ac3", "-c:a:1", "aac", "-ac", "2"),
+	})
+	title := deploy.filmID("Second Reef")
+	sounds, _ := deploy.trackIDs(title)
+	second := sounds[1]
+
+	previewed := deploy.wouldPlay(title, mp4Browser(), nil)
+	if previewed == nil || previewed.SelectedAudioTrackID != second {
+		t.Fatalf("previews %+v, want sound %s", previewed, second)
+	}
+	var played, delivered keptPlay
+	deploy.decode(deploy.play(deploy.credential, map[string]any{"titleId": title, "device": mp4Browser()}), http.StatusCreated, &played)
+	deploy.decode(deploy.send(http.MethodGet, "/api/v1/playbacks/"+played.ID+"/delivery", deploy.credential, nil), http.StatusOK, &delivered)
+	for what, got := range map[string]string{"Play": played.SelectedAudioTrackID,
+		"the delivery": delivered.SelectedAudioTrackID, "the plan": deploy.soundSent(played.ID)} {
+		if got != second {
+			t.Errorf("%s names sound %q, want %s", what, got, second)
+		}
 	}
 }
 

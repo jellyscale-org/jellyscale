@@ -335,8 +335,13 @@ func TestReplayAfterSilentSoundKeepsTheTrackTheViewerPicked(t *testing.T) {
 			}
 			got := deploy.replayed(map[string]any{"titleId": titleID, "device": with(mp4Sound(each.declared), "cannotPlay", cannotPlay)})
 			deploy.wantReplay(each.name, got, each.want)
-			if got.SelectedAudioTrackID != "" || got.inStream() != each.sounding {
-				t.Errorf("%s: selected %q and in-stream %q, want no pick and %s", each.name, got.SelectedAudioTrackID, got.inStream(), each.sounding)
+			// Unasked, only a sound other than the file's default is named.
+			named := ""
+			if each.sounding != def {
+				named = each.sounding
+			}
+			if got.SelectedAudioTrackID != named || got.inStream() != each.sounding {
+				t.Errorf("%s: selected %q and in-stream %q, want %q and %s", each.name, got.SelectedAudioTrackID, got.inStream(), named, each.sounding)
 			}
 		}
 	})

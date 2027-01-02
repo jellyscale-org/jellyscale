@@ -515,7 +515,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	}
 	started.KeptChoice = asking.report(chosen)
 	if request.dry {
-		// A preview names the sound even where Play's answer leaves it unsaid.
+		// A preview names the file's default too, which Play's answer leaves unsaid.
 		started.SelectedAudioTrackID = plannedSound(chosen, started)
 		return started, nil
 	}
@@ -1913,12 +1913,13 @@ func answer(request Request, chosen candidate, asked *Chosen, start int64) Start
 			selectedAudioID = played.ID
 		}
 	}
-	if selectedAudioID == "" && !chosen.picks.skipOriginal && chosen.conversion != nil && chosen.conversion.soundID != "" {
-		if orig, ok := originalAudio(chosen.version); ok {
-			played, _ := defaultAudio(chosen.version)
-			if orig.ID != played.ID {
-				selectedAudioID = chosen.conversion.soundID
-			}
+	// Unasked, a conversion's sound is named unless the app would assume it: the
+	// file's default, where the file marks no other track as original.
+	if selectedAudioID == "" && chosen.conversion != nil && chosen.conversion.soundID != "" {
+		def, _ := defaultAudio(chosen.version)
+		orig, marked := originalAudio(chosen.version)
+		if chosen.conversion.soundID != def.ID || !chosen.picks.skipOriginal && marked && orig.ID != def.ID {
+			selectedAudioID = chosen.conversion.soundID
 		}
 	}
 	started := Started{
