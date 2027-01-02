@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"jellyscale/internal/testenv"
 )
 
 // attached is an MKV with count small attachments beside its two tracks,
@@ -50,4 +52,23 @@ func TestTracksAndAttachmentsAreReadUpToOurLimitAndNoFurther(t *testing.T) {
 		deploy.expectFailed(key, "over-limit")
 		deploy.reportSays(couldNot(key, limitWords("tracks"), untilRaised))
 	}
+}
+
+// A sound track that starts well after the first sound does costs a run of the
+// tool to find, so a file with enough of them still passes the limit on requests,
+// and is told so.
+func TestMoreLateSoundTracksThanTheRequestsReachStopAtThatLimit(t *testing.T) {
+	const key = "Dubbed late (2001).mkv"
+	sound := testenv.FFmpegFixture(t, ".mka", append(tone("1"), "-c:a", "ac3", "-b:a", "64k")...)
+	args := append(picture("64x64", "8"), "-i", madeText(t, "sound.mka", string(sound)))
+	args = append(args, "-itsoffset", "6", "-i", madeText(t, "late.mka", string(sound)), "-map", "0:v", "-map", "1:a")
+	for range 70 {
+		args = append(args, "-map", "2:a")
+	}
+	deploy := newRig(t)
+	deploy.disk("films")
+	deploy.put("films", key, madeFilm(t, ".mkv", append(args, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "copy")...))
+	deploy.startOn()
+	deploy.expectFailed(key, "over-limit")
+	deploy.reportSays(couldNot(key, limitWords("requests"), untilRaised))
 }
