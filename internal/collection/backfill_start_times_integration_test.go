@@ -129,6 +129,9 @@ func TestAFilmThatGivesNoStartTimeIsNotAskedForEver(t *testing.T) {
 	if films := fillDue(t, reader, &fill); films != 0 {
 		t.Fatalf("a film that gave nothing was taken %d more times", films)
 	}
+	if filling(t, pool) {
+		t.Fatal("speculative reads wait for a film that gives no start times")
+	}
 }
 
 func TestAChangedFileIsLeftToBeReadAgain(t *testing.T) {
@@ -216,6 +219,33 @@ func TestTheFillGoesBeforeSpeculativeWholeFilmReads(t *testing.T) {
 	}
 	if job, err := reader.claimScan(ctx); err != nil || job == nil || !job.eager {
 		t.Fatalf("claimScan = %+v, %v, want the speculative count once the fill is done", job, err)
+	}
+}
+
+// New films keep queueing whole-film passes and title pictures: behind them the fill would not end.
+func TestTheFillGoesBeforePassesForNewFilmsAndPictures(t *testing.T) {
+	pool := tracedPool(t, nil)
+	reader, _, _, _ := readBefore(t, pool, offsetFilm(t))
+	reader.Locations[0].ReadLimit = 100_000_000
+	queue := func(key, kind string, priority int) {
+		t.Helper()
+		run(t, pool, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
+			VALUES ($1, $2, 'i', 's', 2, $3, 'films')`, key, kind, priority)
+	}
+	queue("subtitles/new/e/text", "track", subtitlePriorityProactive)
+	queue("pictures/a", "pictures", 14)
+	var fill startTimesFill
+	t.Cleanup(fill.release)
+	// A viewer's own subtitle and the next episode's still go first.
+	for _, priority := range []int{0, 5} {
+		queue("subtitles/wanted/e/text", "track", priority)
+		if films := fillDue(t, reader, &fill); films != 0 {
+			t.Fatalf("the fill went ahead of a subtitle job at priority %d", priority)
+		}
+		run(t, pool, `DELETE FROM subtitle_jobs WHERE key = 'subtitles/wanted/e/text'`)
+	}
+	if films := fillDue(t, reader, &fill); films != 1 {
+		t.Fatalf("the fill took %d films beside queued passes for new films and pictures, want 1", films)
 	}
 }
 

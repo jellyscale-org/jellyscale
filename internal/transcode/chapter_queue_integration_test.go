@@ -3,6 +3,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"slices"
@@ -155,9 +156,14 @@ func TestNoFullHDCopyIsQueuedWhileAChapterPictureWaits(t *testing.T) {
 	w := r.preparer(location)
 	limit(w, location, 20_000_000)
 	r.queueJob(t, "chapters/first", "chapters", location, library.ChapterPriority)
+	var log bytes.Buffer
+	w.Log = slog.New(slog.NewTextHandler(&log, nil))
 	r.pass(t, w)
 	if jobs := r.prepareJobs(t); len(jobs) != 0 {
 		t.Errorf("queued %v while a chapter picture waits", jobs)
+	}
+	if strings.Contains(log.String(), "no idle worker") {
+		t.Errorf("the log blames the workers for a picture that goes first:\n%s", log.String())
 	}
 	r.exec(t, `UPDATE subtitle_jobs SET state = 'done'`)
 	r.pass(t, w)

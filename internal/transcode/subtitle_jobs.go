@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -817,11 +818,21 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 			}
 		}
 		// Filling in the start times of films read before they were stored goes before
-		// backlog passes and chapter pictures. A title's picture does not wait for it:
-		// its job reads one small file, not a whole film.
+		// passes for new films, backlog passes and chapter pictures. A title's picture
+		// does not wait for it: its job reads one small file, not a whole film.
 		filling, err := collection.StartTimesFilling(ctx, tx)
 		if err != nil {
 			return err
+		}
+		waitFrom := SubtitlePriorityBackfill
+		if filling {
+			kept, err := collection.StartTimesKept(ctx, tx, slices.Collect(maps.Keys(w.StorageClasses)))
+			if err != nil {
+				return err
+			}
+			if !kept {
+				waitFrom = SubtitlePriorityProactive
+			}
 		}
 		rows, err := tx.Query(ctx, `SELECT j.key, j.kind, j.item_id, j.source_id, j.idx, j.priority, j.location
 			FROM subtitle_jobs j
@@ -846,14 +857,14 @@ func (w *Worker) claimProactiveSubtitle(ctx context.Context, session string) (su
 						)
 						OR (j.priority > $5 AND j.location = ANY($4::text[]))
 						OR (j.location = ANY($6::text[]) AND `+collection.CopyReadSQL("j.location")+`)
-						OR ($8::boolean AND (j.priority >= $9 OR j.kind = 'chapters'))
+						OR ($8::boolean AND j.kind <> 'pictures' AND (j.priority >= $9 OR j.kind = 'chapters'))
 					)
 				)
 			ORDER BY j.priority,
 				(SELECT m.added_at FROM media_sources m WHERE j.kind = 'chapters' AND m.id::text = j.source_id) DESC,
 				j.created_at, j.key
 			LIMIT 32`, turns, playing, shared, asked, SubtitlePriorityNextEpisode, limited, scanning,
-			filling, SubtitlePriorityBackfill, holdChapters)
+			filling, waitFrom, holdChapters)
 		if err != nil {
 			return err
 		}

@@ -93,8 +93,8 @@ type dvBackfillJob struct {
 // playback is running right now. Deferred (future retry_at), exhausted, or
 // permanently blocked rows are ignored so they cannot starve backfill. Every
 // EXISTS is index-backed.
-// $1 is the declared location names, $2 is subtitlePriorityBackfill, and
-// $3 is scanAttempts.
+// $1 is the declared location names, $2 the priority below which a subtitle job
+// counts (subtitlePriorityBackfill for this fill), and $3 is scanAttempts.
 const dvBackfillBusySQL = `SELECT
 	EXISTS (SELECT 1 FROM playbacks
 		WHERE ended_at IS NULL AND NOT paused AND reported_at > now() - interval '2 minutes')
