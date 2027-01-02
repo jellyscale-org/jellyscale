@@ -467,8 +467,9 @@ func TestSlowMadeLocationEndsWithStoreCauseAndAnswersCannotConvertNow(t *testing
 	}
 	titleID := request["titleId"]
 	versionID := deploy.onlyVersion(deploy.filmID("Store Tide")).ID
+	device := deploy.text(`SELECT device_id::text FROM playbacks WHERE id = $1::uuid`, playing.ID)
 	deploy.wantFix(deploy.wantLogged("a playback ended mid-film", map[string]any{"playback": playing.ID, "title": titleID, "version": versionID,
-		"reason": "conversion-stopped", "position_ms": stoppedPos,
+		"device": device, "app": "android-mobile", "reason": "conversion-stopped", "position_ms": stoppedPos,
 		"cause": "the conversion fell behind real time: the made location could not keep up"}))
 	// Immediate Play answers cannot-convert-now, NEVER machines-too-slow.
 	wantRefused(t, "Play while made store is slow", deploy.play(deploy.credential, request),

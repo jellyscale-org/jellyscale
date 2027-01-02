@@ -376,19 +376,19 @@ func spentSeconds(t *testing.T, event recoveryEvent) (count uint64, seconds floa
 func TestRecoveryEventsAreCountedLoggedAndTheBudgetSpentMeasured(t *testing.T) {
 	const playbackID = "10000000-0000-4000-8000-000000000002"
 	service := &Service{}
-	startedBefore := counterValue(t, recoveries.WithLabelValues("started", noWorkerTook.code))
-	exhaustedBefore := counterValue(t, recoveries.WithLabelValues("exhausted", storeKeptFailing.code))
-	resetBefore := counterValue(t, recoveries.WithLabelValues("reset", "none"))
-	otherBefore := counterValue(t, recoveries.WithLabelValues("started", "other"))
+	startedBefore := counterValue(t, recoveries.WithLabelValues("web", "started", noWorkerTook.code))
+	exhaustedBefore := counterValue(t, recoveries.WithLabelValues("web", "exhausted", storeKeptFailing.code))
+	resetBefore := counterValue(t, recoveries.WithLabelValues("web", "reset", "none"))
+	otherBefore := counterValue(t, recoveries.WithLabelValues("web", "started", "other"))
 	exhaustedCount, exhaustedSum := spentSeconds(t, recoveryExhausted)
 	resetCount, resetSum := spentSeconds(t, recoveryReset)
 	startedCount, _ := spentSeconds(t, recoveryStarted)
 
 	lines := logged(t, func() {
-		service.recordRecovery(recoveryStarted, playbackID, noWorkerTook, 6*time.Second)
-		service.recordRecovery(recoveryExhausted, playbackID, storeKeptFailing, 21*time.Second)
-		service.recordRecovery(recoveryReset, playbackID, cause{}, 12*time.Second)
-		service.recordRecovery(recoveryStarted, playbackID, cause{code: "dynamic-value-7f3a9c2b"}, 0)
+		service.recordRecovery(recoveryStarted, playbackID, "device", "web", noWorkerTook, 6*time.Second)
+		service.recordRecovery(recoveryExhausted, playbackID, "device", "web", storeKeptFailing, 21*time.Second)
+		service.recordRecovery(recoveryReset, playbackID, "device", "web", cause{}, 12*time.Second)
+		service.recordRecovery(recoveryStarted, playbackID, "device", "web", cause{code: "dynamic-value-7f3a9c2b"}, 0)
 	})
 
 	for _, each := range []struct {
@@ -400,7 +400,7 @@ func TestRecoveryEventsAreCountedLoggedAndTheBudgetSpentMeasured(t *testing.T) {
 		{"reset", "none", resetBefore},
 		{"started", "other", otherBefore},
 	} {
-		if got := counterValue(t, recoveries.WithLabelValues(each.event, each.cause)) - each.before; got != 1 {
+		if got := counterValue(t, recoveries.WithLabelValues("web", each.event, each.cause)) - each.before; got != 1 {
 			t.Errorf("%s under %s added %v, want 1", each.event, each.cause, got)
 		}
 	}

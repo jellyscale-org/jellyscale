@@ -4,8 +4,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"jellyscale/internal/people"
 )
 
 // Play, ending and failure-trace counters belong to the process that handled
@@ -14,16 +17,16 @@ import (
 var (
 	playRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_play_refusals_total",
-		Help: "Refused Plays, by published reason and cause.",
-	}, []string{"reason", "cause"})
+		Help: "Refused Plays, by the kind of app and the published reason and cause.",
+	}, []string{"app", "reason", "cause"})
 	playCapped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_play_capped_total",
 		Help: "Started Plays under a viewer's data cap that left the delivery to the server, by what was delivered: file, copy (the film's picture over HLS) or prepared, or a re-encode and why the film's own picture was not sent (unmeasured, counting, over_cap or no_copy).",
 	}, []string{"result"})
 	playbackEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_ended_total",
-		Help: "Playbacks that ended mid-film, by published reason and cause.",
-	}, []string{"reason", "cause"})
+		Help: "Playbacks that ended mid-film, by the kind of app and the published reason and cause.",
+	}, []string{"app", "reason", "cause"})
 	traceRecords = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_trace_records_total",
 		Help: "Playback failure-trace records by result: saved, failed or dropped (the writer's queue was full).",
@@ -47,8 +50,8 @@ var (
 	})
 	recoveries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_recoveries_total",
-		Help: "Incidents of playbacks that wait out what the server cannot give them yet, by event and cause: started (a refused ask began an incident, counted once however often the player asks again), escalated (the playback moved to a sustainable alternative rendition), exhausted (its recovery budget was spent and the playback ended at the viewer's position) or reset (healthy playback forgave it). A reset has no cause: none.",
-	}, []string{"event", "cause"})
+		Help: "Incidents of playbacks that wait out what the server cannot give them yet, by the kind of app, event and cause: started (a refused ask began an incident, counted once however often the player asks again), escalated (the playback moved to a sustainable alternative rendition), exhausted (its recovery budget was spent and the playback ended at the viewer's position) or reset (healthy playback forgave it). A reset has no cause: none.",
+	}, []string{"app", "event", "cause"})
 	recoverySpent = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "jellyscale_playback_recovery_spent_seconds",
 		Help:    "Recovery budget an incident had spent when it ended, by event: exhausted (the playback ended) or reset (healthy playback forgave it).",
@@ -56,8 +59,8 @@ var (
 	}, []string{"event"})
 	activeDesc = prometheus.NewDesc(
 		"jellyscale_playbacks_active",
-		"Live playbacks now, by state (playing or paused) and delivery kind (file, converted or reencoded). Read from Postgres at scrape time, so every role reports the same number: take one, not a sum.",
-		[]string{"state", "delivery"}, nil)
+		"Live playbacks now, by the kind of app, state (playing or paused) and delivery kind (file, converted or reencoded). Read from Postgres at scrape time, so every role reports the same number: take one, not a sum.",
+		[]string{"app", "state", "delivery"}, nil)
 )
 
 // Collectors returns the playback counters and the cluster-wide active gauge.
@@ -65,12 +68,12 @@ func Collectors(pool *pgxpool.Pool, silence time.Duration) []prometheus.Collecto
 	return []prometheus.Collector{playRefusals, playCapped, playbackEnds, traceRecords, traceRecoveries, databaseRetries, reportFilmAhead, heldAfterWarning, recoveries, recoverySpent, Active{Pool: pool, Silence: silence}}
 }
 
-func countPlayRefusal(r Refusal, why cause) {
-	playRefusals.WithLabelValues(playRefusalReason(r), causeLabel(why)).Inc()
+func countPlayRefusal(r Refusal, why cause, app string) {
+	playRefusals.WithLabelValues(people.AppKind(app), playRefusalReason(r), causeLabel(why)).Inc()
 }
 
-func countPlaybackEnded(r Refusal, why cause) {
-	playbackEnds.WithLabelValues(playbackEndReason(r), causeLabel(why)).Inc()
+func countPlaybackEnded(r Refusal, why cause, app string) {
+	playbackEnds.WithLabelValues(people.AppKind(app), playbackEndReason(r), causeLabel(why)).Inc()
 }
 
 // playRefusalReason is the closed reason vocabulary of a refused Play:
@@ -154,8 +157,8 @@ var causeCodes = map[string]struct{}{
 	"track_missing_on_copy":          {},
 }
 
-// Active reports live playbacks by state and delivery kind at scrape time. A
-// playback is live while it has no end and its last report is within silence.
+// Active reports live playbacks by app, state and delivery kind at scrape time.
+// A playback is live while it has no end and its last report is within silence.
 type Active struct {
 	Pool    *pgxpool.Pool
 	Silence time.Duration
@@ -173,7 +176,7 @@ func (a Active) Collect(ch chan<- prometheus.Metric) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	rows, err := a.Pool.Query(ctx, `SELECT CASE
+	rows, err := a.Pool.Query(ctx, `SELECT device_id::text, CASE
 			WHEN COALESCE(NULLIF(plan->>'delivery', ''), 'file') = 'file' THEN 'file'
 			WHEN COALESCE((plan->>'reencoded')::boolean, false) THEN 'reencoded'
 			ELSE 'converted' END,
@@ -181,29 +184,38 @@ func (a Active) Collect(ch chan<- prometheus.Metric) {
 		count(*)
 		FROM playbacks
 		WHERE `+liveSQL(1)+`
-		GROUP BY 1, 2`, silence.Milliseconds())
+		GROUP BY 1, 2, 3`, silence.Milliseconds())
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	counts := map[string]map[string]float64{
-		"playing": {"file": 0, "converted": 0, "reencoded": 0},
-		"paused":  {"file": 0, "converted": 0, "reencoded": 0},
+	type live struct {
+		DeviceID, Delivery, State string
+		Count                     int64
 	}
-	for rows.Next() {
-		var delivery, state string
-		var count int64
-		if err := rows.Scan(&delivery, &state, &count); err != nil {
-			return
-		}
-		counts[state][delivery] = float64(count)
-	}
-	if rows.Err() != nil {
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[live])
+	if err != nil {
 		return
 	}
-	for _, state := range []string{"playing", "paused"} {
-		for _, delivery := range []string{"file", "converted", "reencoded"} {
-			ch <- prometheus.MustNewConstMetric(activeDesc, prometheus.GaugeValue, counts[state][delivery], state, delivery)
+	devices := make([]string, len(found))
+	for i, each := range found {
+		devices[i] = each.DeviceID
+	}
+	// People's table is People's to read. A device signed out meanwhile is not
+	// there, and its playback counts as other.
+	apps, err := people.DeviceApps(ctx, a.Pool, devices)
+	if err != nil {
+		return
+	}
+	type series struct{ app, state, delivery string }
+	counts := map[series]int64{}
+	for _, each := range found {
+		counts[series{people.AppKind(apps[each.DeviceID]), each.State, each.Delivery}] += each.Count
+	}
+	for _, app := range people.AppKinds() {
+		for _, state := range []string{"playing", "paused"} {
+			for _, delivery := range []string{"file", "converted", "reencoded"} {
+				ch <- prometheus.MustNewConstMetric(activeDesc, prometheus.GaugeValue, float64(counts[series{app, state, delivery}]), app, state, delivery)
+			}
 		}
 	}
 }

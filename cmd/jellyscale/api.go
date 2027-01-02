@@ -191,7 +191,12 @@ func runAPI(args []string) {
 	var bg sync.WaitGroup
 	bg.Go(func() { looked.Run(bgCtx) })
 	bg.Go(func() { signIns.CheckSignIns(bgCtx) })
-	bg.Go(func() { deleteOldPlaybacks(bgCtx, playbacks, time.Hour) })
+	bg.Go(func() {
+		keepDoing(bgCtx, time.Hour, playbacks.DeleteOld, "Old playback records could not be deleted; they are tried again at the next interval")
+	})
+	bg.Go(func() {
+		keepDoing(bgCtx, 15*time.Second, playbacks.EndSilent, "Silent playbacks could not be ended; they are tried again at the next interval")
+	})
 	fmt.Printf("Ready: jellyscale api, contract versions %s.\n", server.Versions())
 	select {
 	case err := <-serveErrors:
@@ -267,19 +272,19 @@ func waitBounded(ctx context.Context, what string, fn func()) {
 	}
 }
 
-// deleteOldPlaybacks deletes, every interval, the records of playbacks that
-// ended over playback.Keep ago. Every api replica runs it: one DELETE, so two at
-// once only find less to delete.
-func deleteOldPlaybacks(ctx context.Context, playbacks *playback.Service, every time.Duration) {
+// keepDoing runs a chore over the playback records at once and then every
+// interval. Every api replica runs each: they are one statement, so two at once
+// only find less to do.
+func keepDoing(ctx context.Context, every time.Duration, chore func(context.Context) error, failed string) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	// The first run is at once, so a replica that restarts often still deletes.
+	// The first run is at once, so a replica that restarts often still runs it.
 	for {
-		if err := playbacks.DeleteOld(ctx); err != nil {
+		if err := chore(ctx); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("Old playback records could not be deleted; they are tried again at the next interval", "reason", databaseFailure(err))
+			slog.Warn(failed, "reason", databaseFailure(err))
 		}
 		select {
 		case <-ctx.Done():

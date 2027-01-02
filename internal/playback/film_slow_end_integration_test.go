@@ -47,8 +47,8 @@ func TestAPlaybackEndedForASlowFilmNamesTheFilmAndIsPlayedAgain(t *testing.T) {
 	}
 	served := deploy.apiMetrics()
 	for _, name := range []string{
-		`jellyscale_playback_fall_behind_total{cause="film"}`,
-		`jellyscale_playback_ended_total{cause="fell_behind_film",reason="conversion-stopped"}`,
+		`jellyscale_playback_fall_behind_total{app="android-mobile",cause="film"}`,
+		`jellyscale_playback_ended_total{app="android-mobile",cause="fell_behind_film",reason="conversion-stopped"}`,
 	} {
 		if got := series(t, served, name); got != 1 {
 			t.Errorf("%s = %v, want 1", name, got)

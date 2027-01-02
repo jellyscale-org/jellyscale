@@ -9,9 +9,8 @@ import (
 )
 
 // wantLogged is the operator's log line that says msg with every value of
-// want: it fails the check unless there is one, with a time, a change for the
-// operator to make when its reason asks them, and nothing naming the viewer,
-// their device or a link.
+// want: it fails the check unless there is one, with a time, the device it ran
+// on and that device's app, and nothing naming the viewer or a link.
 func (deploy *rig) wantLogged(msg string, want map[string]any) map[string]any {
 	deploy.t.Helper()
 	logs := deploy.logs()
@@ -33,7 +32,10 @@ func (deploy *rig) wantLogged(msg string, want map[string]any) map[string]any {
 		if line["cause"] == "" || line["cause"] == nil {
 			deploy.t.Errorf("%q names no cause: %v", msg, line)
 		}
-		for _, key := range []string{"profile", "device", "link", "secret", "credential"} {
+		if line["device"] == nil || line["device"] == "" || line["app"] == nil {
+			deploy.t.Errorf("%q does not name its device and app: %v", msg, line)
+		}
+		for _, key := range []string{"profile", "link", "secret", "credential"} {
 			if _, ok := line[key]; ok {
 				deploy.t.Errorf("%q names the %s: %v", msg, key, line)
 			}

@@ -179,7 +179,7 @@ func TestAnAskThatWaitsForACopyIsNotNotedAsHeld(t *testing.T) {
 	}
 }
 
-// withMetrics has the api serve /metrics, as an operator's scraper reads it.
+// withMetrics has the api and the stream serve /metrics, as an operator's scraper reads them.
 func withMetrics() rigOption {
 	return func(deploy *rig) {
 		deploy.lines = append(deploy.lines, "metricsListen = 127.0.0.1:0")
@@ -191,14 +191,26 @@ var servingMetrics = regexp.MustCompile(`"msg":"serving metrics","addr":"([^"]+)
 // apiMetrics is what the api's /metrics serves now. The api is the rig's first subprocess.
 func (deploy *rig) apiMetrics() string {
 	deploy.t.Helper()
+	return deploy.metricsOf(0)
+}
+
+// streamMetrics is the same of the stream, which ends a playback for what its
+// link found. It is the rig's second subprocess.
+func (deploy *rig) streamMetrics() string {
+	deploy.t.Helper()
+	return deploy.metricsOf(1)
+}
+
+func (deploy *rig) metricsOf(process int) string {
+	deploy.t.Helper()
 	var line []string
-	servertest.WaitUntil(deploy.t, "the api's metrics address", func() bool {
-		line = servingMetrics.FindStringSubmatch(deploy.outputs[0].String())
+	servertest.WaitUntil(deploy.t, "a role's metrics address", func() bool {
+		line = servingMetrics.FindStringSubmatch(deploy.outputs[process].String())
 		return line != nil
 	})
 	got := servertest.Get(deploy.t, "http://"+line[1], "/metrics")
 	if got.Status != http.StatusOK {
-		deploy.t.Fatalf("GET /metrics on the api: %d %s", got.Status, got.Body)
+		deploy.t.Fatalf("GET /metrics: %d %s", got.Status, got.Body)
 	}
 	return string(got.Body)
 }

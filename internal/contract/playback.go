@@ -222,7 +222,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
-		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
+		playback.Request{App: viewer.App, TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
 			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,
@@ -352,7 +352,7 @@ func (server *Server) getPlaybackDelivery(writer http.ResponseWriter, request *h
 }
 
 func (server *Server) endPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	if err := server.deps.Playback.End(request.Context(), viewerOf(request).DeviceID, params["playbackId"]); err != nil {
+	if err := server.deps.Playback.End(request.Context(), viewerOf(request).DeviceID, viewerOf(request).App, params["playbackId"]); err != nil {
 		server.refusePlayback(writer, "endPlayback", err)
 		return
 	}
