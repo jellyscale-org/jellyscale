@@ -394,9 +394,9 @@ func TestSecondStreamMoveP1ToP2Returns409OnBothRetiredStreams(t *testing.T) {
 	deploy.sql(`DELETE FROM transcode_nodes WHERE id = 'other-ver-worker'`)
 	deploy.anotherWorker(workerOptions{cores: 16, maxProcs: 16})
 	deploy.sql(`UPDATE prepared_renditions SET ready_at = NULL, evicted_at = now() WHERE spec_hash = $1`, prepSpec.Hash())
-	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
-		playing.ID, spec.OutputVersion+50)
-	deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1) ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, prepSpec.Hash())
+	// A prepared copy from another engine version is played on while its name holds, so the stored one is renamed too.
+	deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)),
+		'{streams,p1,hash}', '"named-by-another-build"') WHERE id = $1::uuid`, playing.ID, spec.OutputVersion+50)
 	wantRefused(t, "move 2 p1 -> p2", fetch(t, deploy.base, streamURL(playing, "p1", names[1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
 	for _, retired := range []string{"v", "p1"} {

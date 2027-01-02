@@ -596,10 +596,9 @@ func TestSeparateAudioSecondMoveKeepsSwitchedTrack(t *testing.T) {
 			// never races with p1's job completing or handing off its lock.
 			deploy.sql(`UPDATE transcode_jobs SET state = 'cancelled', ended_at = now() WHERE spec_hash = $1 AND state IN ('queued', 'running')`, plan1.Streams["p1"].Hash)
 			// Force ErrOtherVersion on p1 while the worker stays live on spec.OutputVersion so p2 is admitted immediately.
-			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)) WHERE id = $1::uuid`,
-				playing.ID, spec.OutputVersion+50)
-			deploy.sql(`INSERT INTO spec_generations (spec_hash, generation) VALUES ($1, 1)
-				ON CONFLICT (spec_hash) DO UPDATE SET generation = spec_generations.generation + 1`, plan1.Streams["p1"].Hash)
+			// A prepared copy from another engine version is played on while its name holds, so the stored one is renamed too.
+			deploy.sql(`UPDATE playbacks SET plan = jsonb_set(jsonb_set(plan, '{streams,p1,outputVersion}', to_jsonb($2::int)),
+				'{streams,p1,hash}', '"named-by-another-build"') WHERE id = $1::uuid`, playing.ID, spec.OutputVersion+50)
 			wantRefused(t, "move 2 commits p2", fetch(t, deploy.base, streamURL(playing, "p1", p1Segs[len(p1Segs)-1]), nil), http.StatusConflict, "stream-moved", "reload-playlist")
 
 			plan2 := readStoredPlan(t, pool, playing.ID)
