@@ -556,6 +556,23 @@ func locateBlock(pass1 []mkvRangeData, ptsTicks, at, objSize int64) (locatedBloc
 	}, nil
 }
 
+// bytes is the located element as the two passes of reads hold it.
+func (loc locatedBlock) bytes(pass1, pass2 []mkvRangeData) ([]byte, error) {
+	needLen := loc.needEnd - loc.at
+	if raw := sliceFromRanges(pass1, loc.at, needLen); raw != nil {
+		return raw, nil
+	}
+	prefix := availableFromRanges(pass1, loc.at)
+	tail := sliceFromRanges(pass2, loc.at+int64(len(prefix)), needLen-int64(len(prefix)))
+	if tail == nil {
+		return nil, fmt.Errorf("%w: missing block bytes at %d", store.ErrInterrupted, loc.at)
+	}
+	combined := make([]byte, needLen)
+	copy(combined, prefix)
+	copy(combined[len(prefix):], tail)
+	return combined, nil
+}
+
 func (t ImageTrack) finishLocatedBlocks(ctx context.Context, s store.Store, object store.Object, pass1 []mkvRangeData, pass2Want []store.ByteRange, locs []locatedBlock, budget *windowReadBudget) ([]ImagePacket, error) {
 	var pass2 []mkvRangeData
 	var err error
@@ -568,18 +585,9 @@ func (t ImageTrack) finishLocatedBlocks(ctx context.Context, s store.Store, obje
 
 	out := make([]ImagePacket, len(locs))
 	for i, loc := range locs {
-		needLen := loc.needEnd - loc.at
-		raw := sliceFromRanges(pass1, loc.at, needLen)
-		if raw == nil {
-			prefix := availableFromRanges(pass1, loc.at)
-			tail := sliceFromRanges(pass2, loc.at+int64(len(prefix)), needLen-int64(len(prefix)))
-			if tail == nil {
-				return nil, fmt.Errorf("%w: missing block bytes at %d", store.ErrInterrupted, loc.at)
-			}
-			combined := make([]byte, needLen)
-			copy(combined, prefix)
-			copy(combined[len(prefix):], tail)
-			raw = combined
+		raw, err := loc.bytes(pass1, pass2)
+		if err != nil {
+			return nil, err
 		}
 		pkt, err := t.parseFullBlock(raw, loc.ptsTicks, loc.at, budget)
 		if err != nil {
