@@ -97,14 +97,26 @@ func FillShared(ctx context.Context, src media.Source, films, assets store.Store
 	if len(textIndexes) == 0 && len(imageIndexes) == 0 {
 		return SharedResult{}
 	}
+	// By the film's index first. A peak count is then not run here: it reads the
+	// film itself, once, and the subtitles don't wait for it.
+	if done, err := fillByIndex(ctx, src, films, assets, imageAssets, textIndexes, imageIndexes, opts.Timeout, opts.Stall, log); done {
+		var res SharedResult
+		if opts.WantText {
+			res.TextErr = err
+		}
+		if opts.WantImages {
+			res.ImageErr = err
+		}
+		return res
+	}
 	// Single-kind without peak scan delegates straight to the existing paths.
 	if !usePeak && (len(textIndexes) == 0 || len(imageIndexes) == 0) {
 		var res SharedResult
 		if opts.WantText {
-			res.TextErr = FillTextStalling(ctx, src, films, assets, opts.Timeout, opts.Stall, log)
+			res.TextErr = fillTextWhole(ctx, src, films, assets, opts.Timeout, opts.Stall, log)
 		}
 		if opts.WantImages {
-			res.ImageLeft, res.ImageErr = FillImages(ctx, src, films, imageAssets, opts.Timeout, log)
+			res.ImageLeft, res.ImageErr = fillImagesWhole(ctx, src, films, imageAssets, opts.Timeout, log)
 		}
 		return res
 	}
@@ -183,9 +195,9 @@ func FillShared(ctx context.Context, src media.Source, films, assets store.Store
 	// other permanently.
 	if unattributed && opts.WantText && opts.WantImages && len(textIndexes) > 0 && len(imageIndexes) > 0 {
 		log.Warn("unattributable failure in shared pass; isolating text and image extraction", "error", err)
-		res.TextErr = FillTextStalling(ctx, src, films, assets, opts.Timeout, opts.Stall, log)
+		res.TextErr = fillTextWhole(ctx, src, films, assets, opts.Timeout, opts.Stall, log)
 		var left []int
-		left, res.ImageErr = FillImages(ctx, src, films, imageAssets, opts.Timeout, log)
+		left, res.ImageErr = fillImagesWhole(ctx, src, films, imageAssets, opts.Timeout, log)
 		res.ImageLeft = append(res.ImageLeft, left...)
 		return res
 	}
@@ -228,29 +240,38 @@ func FillShared(ctx context.Context, src media.Source, films, assets store.Store
 	putCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	if opts.WantText {
-		var textErr error
-		for _, index := range textIndexes {
-			track, readErr := readExtractedTrack(dir, index)
-			if readErr != nil {
-				textErr = readErr
-				break
-			}
-			if putErr := putText(putCtx, assets, src, index, track); putErr != nil {
-				textErr = putErr
-				break
-			}
-		}
-		res.TextErr = withRefused(textErr, refusedText)
+		res.TextErr = withRefused(storeText(putCtx, assets, src, dir, textIndexes), refusedText)
 	}
 	if opts.WantImages {
-		for _, index := range imageIndexes {
-			if putErr := putFile(putCtx, imageAssets, ImageKey(src, index), filepath.Join(dir, strconv.Itoa(index)+".mkv")); putErr != nil {
-				res.ImageErr = putErr
-				break
-			}
+		if putErr := storeImages(putCtx, imageAssets, src, dir, imageIndexes); putErr != nil {
+			res.ImageErr = putErr
 		}
 	}
 	return res
+}
+
+// storeText puts the text tracks a run wrote in dir in the asset store.
+func storeText(ctx context.Context, assets store.Store, src media.Source, dir string, indexes []int) error {
+	for _, index := range indexes {
+		track, err := readExtractedTrack(dir, index)
+		if err != nil {
+			return err
+		}
+		if err := putText(ctx, assets, src, index, track); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeImages puts the image tracks a run wrote in dir in the asset store.
+func storeImages(ctx context.Context, assets store.Store, src media.Source, dir string, indexes []int) error {
+	for _, index := range indexes {
+		if err := putFile(ctx, assets, ImageKey(src, index), filepath.Join(dir, strconv.Itoa(index)+".mkv")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sharedErrorResult(wantText, wantImages bool, err error) SharedResult {
@@ -277,9 +298,12 @@ func subtitleStartOffset(src media.Source) string {
 	return ""
 }
 
-func sharedFFmpegArgs(input string, textIndexes, imageIndexes []int, src media.Source, dir string, isPipe bool) []string {
+// filmTimes keeps the input's own times and takes the film's start off the text
+// outputs, which a run with image tracks does, and one over a copy of a film.
+func sharedFFmpegArgs(input string, textIndexes, imageIndexes []int, src media.Source, dir string, isPipe, filmTimes bool) []string {
 	args := []string{"-nostdin", "-v", "error", "-y"}
-	if len(imageIndexes) > 0 {
+	filmTimes = filmTimes || len(imageIndexes) > 0
+	if filmTimes {
 		args = append(args, "-copyts")
 	}
 	if isPipe {
@@ -289,7 +313,7 @@ func sharedFFmpegArgs(input string, textIndexes, imageIndexes []int, src media.S
 		args = append(args, "-i", input)
 	}
 	offset := ""
-	if len(imageIndexes) > 0 {
+	if filmTimes {
 		offset = subtitleStartOffset(src)
 	}
 	for _, index := range textIndexes {
@@ -328,7 +352,7 @@ func extractSharedLoopback(ctx context.Context, films store.Store, src media.Sou
 		return err, false
 	}
 	defer closeInput()
-	args := sharedFFmpegArgs(input, textIndexes, imageIndexes, src, dir, false)
+	args := sharedFFmpegArgs(input, textIndexes, imageIndexes, src, dir, false, false)
 	err = runFFmpegStalling(runCtx, args, stall, watched.progress)
 	return classifySharedErr(runCtx, err, watched, timeout, stall)
 }
@@ -423,7 +447,7 @@ func extractSharedPipe(ctx context.Context, films store.Store, src media.Source,
 	var ffWG sync.WaitGroup
 	var ffRunErr error
 	var totalRead atomic.Int64
-	args := sharedFFmpegArgs("pipe:0", textIndexes, imageIndexes, src, dir, true)
+	args := sharedFFmpegArgs("pipe:0", textIndexes, imageIndexes, src, dir, true, false)
 	ffWG.Go(func() {
 		defer ffR.Close()
 		res, runErr := mediatool.Run(runCtx, "ffmpeg", args, mediatool.Options{

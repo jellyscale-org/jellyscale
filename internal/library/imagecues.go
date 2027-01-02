@@ -55,6 +55,7 @@ const (
 	mkvSubtitleTrack     = 17
 	mkvCompZlib          = 0
 	mkvCompHeaderStrip   = 3
+	mkvLacing            = 0x06 // The bits of a Block's flags that say it is laced.
 	packetWindow         = 4096 // Enough of a block to tell what its packet shows.
 	maxClusterHeaderLen  = 16
 	maxCodecPrivateBytes = 64 << 10
@@ -239,6 +240,54 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 	}
 	var keyframes [][2]int64 // [time in ticks, cluster's offset] of the video's.
 	points := 0              // Of every image track together.
+	eachCuePosition(cues, unit, func(time, number, cluster, relative uint64, hasRelative bool) {
+		if number == video {
+			keyframes = append(keyframes, [2]int64{int64(time) * unit / 100, base + int64(cluster)})
+		} else if i, ok := byNumber[number]; ok {
+			if points++; points > maxImageCuePoints {
+				return
+			}
+			if !hasRelative {
+				allRelative[i] = false
+			}
+			track := found[i]
+			track.Points = append(track.Points, [4]int64{int64(time) * unit / 100, base + int64(cluster), int64(relative), 0})
+			found[i] = track
+		}
+	})
+	if points > maxImageCuePoints {
+		return nil, &Limit{What: imageCueLimit}
+	}
+	slices.SortStableFunc(keyframes, func(a, b [2]int64) int { return cmp.Compare(a[1], b[1]) })
+	for i, track := range found {
+		if len(track.Points) == 0 {
+			delete(found, i)
+			continue
+		}
+		track.HasRelativePos = allRelative[i]
+		slices.SortStableFunc(track.Points, func(a, b [4]int64) int { return cmp.Compare(a[0], b[0]) })
+		for p := range track.Points {
+			// The last keyframe that lies at or before the packet's cluster; 0 if none
+			// does, for a demuxer lands on the first one then. A file whose Cues
+			// list no keyframe says nothing of where its video lies: the packet's own time.
+			at := sort.Search(len(keyframes), func(k int) bool { return keyframes[k][1] > track.Points[p][1] })
+			switch {
+			case len(keyframes) == 0:
+				track.Points[p][3] = track.Points[p][0]
+			case at > 0:
+				track.Points[p][3] = keyframes[at-1][0]
+			}
+		}
+		found[i] = track
+	}
+	return found, nil
+}
+
+// eachCuePosition hands fn every position the Cues name: its time in timestamp
+// steps of unit nanoseconds, its track's number, its cluster's offset in the
+// Segment's data and its block's offset in the cluster's. One whose time or
+// offsets don't fit is left out.
+func eachCuePosition(cues []byte, unit int64, fn func(time, number, cluster, relative uint64, hasRelative bool)) {
 	ebmlChildren(cues, func(id uint32, point []byte) {
 		if id != mkvCuePoint {
 			return
@@ -273,47 +322,9 @@ func readImageCues(file *indexFile) (ImageCues, error) {
 			if cluster >= math.MaxInt64/2 || relative >= math.MaxInt64/2 {
 				continue
 			}
-			if number == video {
-				keyframes = append(keyframes, [2]int64{int64(time) * unit / 100, base + int64(cluster)})
-			} else if i, ok := byNumber[number]; ok {
-				if points++; points > maxImageCuePoints {
-					continue
-				}
-				if !hasRelative {
-					allRelative[i] = false
-				}
-				track := found[i]
-				track.Points = append(track.Points, [4]int64{int64(time) * unit / 100, base + int64(cluster), int64(relative), 0})
-				found[i] = track
-			}
+			fn(time, number, cluster, relative, hasRelative)
 		}
 	})
-	if points > maxImageCuePoints {
-		return nil, &Limit{What: imageCueLimit}
-	}
-	slices.SortStableFunc(keyframes, func(a, b [2]int64) int { return cmp.Compare(a[1], b[1]) })
-	for i, track := range found {
-		if len(track.Points) == 0 {
-			delete(found, i)
-			continue
-		}
-		track.HasRelativePos = allRelative[i]
-		slices.SortStableFunc(track.Points, func(a, b [4]int64) int { return cmp.Compare(a[0], b[0]) })
-		for p := range track.Points {
-			// The last keyframe that lies at or before the packet's cluster; 0 if none
-			// does, for a demuxer lands on the first one then. A file whose Cues
-			// list no keyframe says nothing of where its video lies: the packet's own time.
-			at := sort.Search(len(keyframes), func(k int) bool { return keyframes[k][1] > track.Points[p][1] })
-			switch {
-			case len(keyframes) == 0:
-				track.Points[p][3] = track.Points[p][0]
-			case at > 0:
-				track.Points[p][3] = keyframes[at-1][0]
-			}
-		}
-		found[i] = track
-	}
-	return found, nil
 }
 
 // compression reads a track's ContentEncodings: false if the track is
@@ -524,18 +535,28 @@ func blockFramePayload(block []byte) ([]byte, bool) {
 // inside its cluster in timestamp steps, and the frame after the header. A laced
 // or too short block is not ok.
 func blockHeader(block []byte) (track uint64, rel int64, frame []byte, ok bool) {
+	track, rel, flags, frame, ok := blockFields(block)
+	if !ok || flags&mkvLacing != 0 {
+		return 0, 0, nil, false
+	}
+	return track, rel, frame, true
+}
+
+// blockFields is blockHeader with the Block's flags, laced or not: frame is all
+// that follows them.
+func blockFields(block []byte) (track uint64, rel int64, flags byte, frame []byte, ok bool) {
 	length := 1
 	for mask := byte(0x80); length <= 8 && len(block) > 0 && block[0]&mask == 0; mask >>= 1 {
 		length++
 	}
-	if length > 8 || len(block) < length+3 || block[length+2]&0x06 != 0 {
-		return 0, 0, nil, false
+	if length > 8 || len(block) < length+3 {
+		return 0, 0, 0, nil, false
 	}
 	track = uint64(block[0] & (0xFF >> length))
 	for _, b := range block[1:length] {
 		track = track<<8 | uint64(b)
 	}
-	return track, int64(int16(binary.BigEndian.Uint16(block[length:]))), block[length+3:], true
+	return track, int64(int16(binary.BigEndian.Uint16(block[length:]))), block[length+2], block[length+3:], true
 }
 
 // classify says whether a packet shows anything at the cut, age ticks after its

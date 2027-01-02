@@ -1,6 +1,7 @@
 package subtitles
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,15 @@ func ImageTracks(src media.Source) []int {
 // store, a timeout, a signal), stores nothing. Only a worker calls it, through
 // the film's images job. A zero timeout is DefaultTimeout.
 func FillImages(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) (left []int, err error) {
+	timeout = cmp.Or(timeout, DefaultTimeout)
+	if done, err := fillByIndex(ctx, src, films, assets, assets, nil, ImageTracks(src), timeout, DefaultStall, log.With("item", src.ID, "source", src.Key)); done {
+		return nil, err
+	}
+	return fillImagesWhole(ctx, src, films, assets, timeout, log)
+}
+
+// fillImagesWhole is FillImages by a read of the whole film.
+func fillImagesWhole(ctx context.Context, src media.Source, films, assets store.Store, timeout time.Duration, log *slog.Logger) (left []int, err error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}

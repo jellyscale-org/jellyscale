@@ -2,6 +2,7 @@ package subtitles
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -173,6 +174,15 @@ var errLimit = errors.New("the run was ended by a limit")
 // every run is ended by a limit the store or the file as a whole is stuck, and
 // no track is to blame.
 func FillTextStalling(ctx context.Context, src media.Source, films, assets store.Store, timeout, stall time.Duration, log *slog.Logger) error {
+	timeout, stall = cmp.Or(timeout, DefaultTimeout), cmp.Or(stall, DefaultStall)
+	if done, err := fillByIndex(ctx, src, films, assets, assets, TextTracks(src), nil, timeout, stall, log.With("item", src.ID, "source", src.Key)); done {
+		return err
+	}
+	return fillTextWhole(ctx, src, films, assets, timeout, stall, log)
+}
+
+// fillTextWhole is FillTextStalling by a read of the whole film.
+func fillTextWhole(ctx context.Context, src media.Source, films, assets store.Store, timeout, stall time.Duration, log *slog.Logger) error {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
