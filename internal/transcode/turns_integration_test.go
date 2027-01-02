@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jellyscale/internal/collection"
+	"jellyscale/internal/library"
 )
 
 // turnRig is one 4K film on storage with a read limit, its picture and sound
@@ -125,6 +126,23 @@ func TestACopyAndTheSubtitleBacklogTakeTurns(t *testing.T) {
 	if job, ok := r.claimPass(t, w); !ok || job.Key != passes[4] {
 		t.Fatalf("after a copy nobody claimed the worker claimed %q (%v), want %q", job.Key, ok, passes[4])
 	}
+}
+
+// Chapter pictures go before both. One waiting for its turn holds copies back,
+// and once they are made a copy and the backlog take turns again.
+func TestCopiesTakeTurnsAgainAfterChapterPictures(t *testing.T) {
+	r, w, location := turnRig(t)
+	pass := r.queuePass(t, "a", location, SubtitlePriorityBackfill)
+	for _, key := range []string{"chapters/one", "chapters/two"} {
+		r.queueJob(t, key, "chapters", location, library.ChapterPriority)
+	}
+	for _, key := range []string{"chapters/one", "chapters/two"} {
+		r.pass(t, w)
+		r.endPass(w, r.claimsPass(t, w, key, "with pictures waiting"), nil)
+	}
+	r.givesCopyItsTurn(t, w, "after the pictures")
+	r.endCopy(t, "cancelled")
+	r.claimsPass(t, w, pass, "after the copy")
 }
 
 // With no copy to be had, the backlog takes one turn after the other.
