@@ -129,7 +129,13 @@ func (reader *Reader) backfillSubtitles(ctx context.Context) {
 }
 
 func (reader *Reader) backfillSubtitlesOnce(ctx context.Context, cursor *backfillCursor) (int, error) {
-	locs := classifyBackfillLocations(reader.Locations)
+	// Nothing new is queued for a location that does not answer.
+	// Only a location with something to prepare is asked: on object storage the question is a request.
+	answering := slices.DeleteFunc(slices.Clone(reader.Locations), func(location Location) bool {
+		embedded, beside := location.SubtitlePrepPolicy()
+		return (embedded || beside) && !Answers(ctx, location.Files)
+	})
+	locs := classifyBackfillLocations(answering)
 	if !locs.anyEnabled() {
 		return 0, nil
 	}
@@ -305,7 +311,7 @@ func enqueueBackfillEmbeddedTx(ctx context.Context, tx pgx.Tx, locations []strin
 				AND m.checked_token = m.object_etag
 				AND CASE WHEN r.content_identity <> '' THEN m.content_identity = r.content_identity
 				         ELSE r.media_source_id = m.id AND r.token = m.object_etag END
-				AND m.location = ANY($1::text[])
+				AND m.location = ANY($1::text[]) AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())
 				AND ($2::uuid IS NULL OR m.id > $2::uuid)
 				AND ((NOT st.sub_done AND NOT jb.text_blocked)
 				     OR (NOT st.img_done AND NOT jb.images_blocked))
@@ -432,7 +438,7 @@ func enqueueBackfillBesideTx(ctx context.Context, tx pgx.Tx, locations []string,
 				AND m.checked_token = m.object_etag
 				AND CASE WHEN mr.content_identity <> '' THEN m.content_identity = mr.content_identity
 				         ELSE mr.media_source_id = m.id AND mr.token = m.object_etag END
-				AND m.location = ANY($1::text[])
+				AND m.location = ANY($1::text[]) AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())
 				AND s.checked_token IS NOT NULL
 				AND (s.prepared_token IS DISTINCT FROM s.checked_token OR s.prepared_etag IS DISTINCT FROM m.object_etag)
 				AND r.kind = 'subtitle' AND r.state = 'read' AND cardinality(s.numbers) > 0

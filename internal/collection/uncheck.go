@@ -14,10 +14,24 @@ import (
 
 // Uncheck is what a read pinned to a version does when it fails because the
 // file changed. A read that fails after the copy was checked at another version
-// is late, and changes nothing.
+// is late, and changes nothing. A copy that was checked until now starts the
+// check's retries afresh: any wait on it was for a job's read.
 func Uncheck(ctx context.Context, pool *pgxpool.Pool, mediaSourceID, pinnedToken string) error {
-	_, err := pool.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, changes = changes + 1
+	_, err := pool.Exec(ctx, `UPDATE media_sources SET checked_token = NULL, changes = changes + 1,
+		attempts = CASE WHEN checked_token IS NULL THEN attempts ELSE 0 END,
+		retry_at = CASE WHEN checked_token IS NULL THEN retry_at END
 		WHERE id = $1::uuid AND (checked_token IS NULL OR checked_token = $2)`, mediaSourceID, pinnedToken)
+	return err
+}
+
+// HoldCopy keeps library jobs off a checked copy whose store did not give it: a minute, and longer each time it fails
+// again within a day of being tried, up to a day. What is known about the file stays.
+func HoldCopy(ctx context.Context, pool *pgxpool.Pool, mediaSourceID string) error {
+	_, err := pool.Exec(ctx, `UPDATE media_sources m SET attempts = next.attempts,
+		retry_at = clock_timestamp() + LEAST(make_interval(mins => 1) * power(2, LEAST(next.attempts - 1, 11)), interval '1 day')
+		FROM (SELECT CASE WHEN retry_at > clock_timestamp() - interval '1 day' THEN attempts + 1 ELSE 1 END AS attempts
+			FROM media_sources WHERE id = $1::uuid) AS next
+		WHERE m.id = $1::uuid AND m.checked_token IS NOT NULL AND (m.retry_at IS NULL OR m.retry_at <= clock_timestamp())`, mediaSourceID)
 	return err
 }
 

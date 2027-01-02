@@ -196,7 +196,7 @@ type KeptCopy struct {
 }
 
 // CopiesIn are the copies that read versions play from, the earliest added present copy of each as Play takes it,
-// where that copy is kept in one of the locations.
+// where that copy is kept in one of the locations and no job is being held off it.
 func CopiesIn(ctx context.Context, pool *pgxpool.Pool, locations []string) ([]KeptCopy, error) {
 	rows, err := pool.Query(ctx, `SELECT id::text, reading_id::text, location, store_key, object_etag, size,
 			COALESCE(container, ''), COALESCE(start_ms, 0),
@@ -204,7 +204,7 @@ func CopiesIn(ctx context.Context, pool *pgxpool.Pool, locations []string) ([]Ke
 			tracks, length_ms
 		FROM (SELECT DISTINCT ON (reading_id) * FROM checked_sources WHERE state = 'present' AND reading_state = 'read'
 			ORDER BY reading_id, added_at, id) AS played
-		WHERE location = ANY($1) ORDER BY added_at, id`, locations)
+		WHERE location = ANY($1) AND (retry_at IS NULL OR retry_at <= clock_timestamp()) ORDER BY added_at, id`, locations)
 	if err != nil {
 		return nil, err
 	}

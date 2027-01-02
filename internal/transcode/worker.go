@@ -1251,12 +1251,12 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 	jobsEnded.WithLabelValues(result, jobEndCause(ctx, err, result, fault, slow, starved)).Inc()
 	// The end of a job is a sign of life: a worker that was stopped past the lease and ends its job is seen in the
 	// same statement, so no viewer's question finds the job's row ended and its worker not counted.
-	tag, err := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
+	tag, recorded := w.Pool.Exec(finish, `WITH seen AS (UPDATE transcode_nodes SET seen_at = now() WHERE $4 = id)
 		UPDATE transcode_jobs SET state = $2, error = NULLIF($3, ''), ended_at = now(), again = $5, fault = NULLIF($6, ''),
 			slow_cause = CASE WHEN $7 <> '' THEN $7 ELSE slow_cause END
 		WHERE id = $1 AND state = 'running' AND worker = $4`, job.ID, state, reason, w.ID, again, fault, slow)
-	if err != nil {
-		log.Error("recording the end of a transcode job failed", "error", err)
+	if recorded != nil {
+		log.Error("recording the end of a transcode job failed", "error", recorded)
 	}
 	// An on-demand prepared job promotes only after its successful completion is recorded: failed, cancelled or
 	// still-running work never makes a rendition selectable, while the union of completed runs may finish it.
@@ -1274,13 +1274,15 @@ func (w *Worker) run(ctx context.Context, job claimed) {
 			log.Error("remembering a film's failure failed", "error", err)
 		}
 	}
+	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
 	// A failed on-demand prepared job counts toward its rendition's attempts just as a background prepare job does,
 	// so repeated viewer failures stop the preparer retrying a film its file has not changed. Cancelled and stalled
-	// work never reaches this branch and never counts.
-	if state == "failed" && (job.Prepare || job.Spec.Prepared) {
-		w.preparationFailed(finish, job, reason, log)
+	// work never reaches this branch, and neither does a job that could not read its film.
+	if state == "failed" && (job.Prepare || job.Spec.Prepared) && !w.filmUnread(ctx, time.Now().Add(10*time.Second), job.Spec.Item, job.Spec.Source, job.Spec.ETag, err) {
+		counting, counted := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer counted()
+		w.preparationFailed(counting, job, reason, log)
 	}
-	Notify(finish, w.Pool, segmentHint(job.Hash)) // Waiters should see the new state now.
 	// On a shared pair's chunk finish, release local tracking and queue the next
 	// chunk on its own bounded context so slow store checks or lock contention
 	// never starve promotePrepared/Notify(segmentHint), and this worker's own
@@ -1450,7 +1452,7 @@ func (w *Worker) encode(ctx context.Context, job claimed, log *slog.Logger) (end
 	// However the job ends: ffmpeg may take a refused read for the film's end.
 	defer func() {
 		w.fileChanged(ctx, source.ID, source.ETag, errors.Join(ended, read.failure()))
-		ended = filesOwn(ended, read.failure(), w.Scratch)
+		ended = withRead(filesOwn(ended, read.failure(), w.Scratch), read.failure())
 	}()
 	input, closeInput, err := store.InputWatched(setupCtx, films, source.Key, source.Size, source.ETag, read.fail, read)
 	if err != nil {

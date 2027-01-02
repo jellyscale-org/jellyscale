@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -553,8 +555,13 @@ func TestCopiesTakeTurnsWithLimitedPasses(t *testing.T) {
 	other := uuid.NewString()
 	r.addFilm(t, other, filmVersion(t), media.Reading{}, nil)
 	r.readAs(t, other, uhdHDR)
-	r.exec(t, `UPDATE media_sources SET location = 'elsewhere' WHERE id = $1::uuid`, other)
-	preparer.Prepare = []string{location, "elsewhere"}
+	dir := t.TempDir() // It answers and lists something, as a location to copy from does.
+	if err := os.WriteFile(filepath.Join(dir, "kept"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := "file://" + dir
+	r.exec(t, `UPDATE media_sources SET location = $2 WHERE id = $1::uuid`, other, elsewhere)
+	preparer.Prepare = []string{location, elsewhere}
 	r.pass(t, preparer)
 	if jobs := r.prepareJobs(t); len(jobs) != 1 || r.stringOf(t, `SELECT replace(spec->>'Source', '-', '') FROM transcode_jobs WHERE prepare`) != db.CompactID(other) {
 		t.Fatalf("with the turn of one location taken, the copy of a film elsewhere is not queued: %v", jobs)

@@ -22,6 +22,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/db"
+	"jellyscale/internal/library/librarytest/storetest"
 	"jellyscale/internal/media"
 	playback "jellyscale/internal/spec"
 	"jellyscale/internal/store"
@@ -57,7 +58,8 @@ func (r *rig) preparingNode(t *testing.T) string {
 
 // preparer is a worker that only runs the preparer's passes, for the locations given, with a generous default budget.
 func (r *rig) preparer(locations ...string) *Worker {
-	return &Worker{Pool: r.pool, Log: r.log, Prepare: locations, Budget: 1 << 40}
+	var films storetest.Cache
+	return &Worker{Pool: r.pool, Log: r.log, Prepare: locations, Budget: 1 << 40, Media: films.Open}
 }
 
 func (r *rig) pass(t *testing.T, w *Worker) {
@@ -950,7 +952,7 @@ func TestPreparingRefusesToQueueWithoutBudget(t *testing.T) {
 	r.preparingNode(t)
 	r.readAs(t, r.spec.Source, uhdHDR)
 	log, buf := newLogs()
-	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 0}
+	w := &Worker{Pool: r.pool, Log: log, Media: storetest.Open, Prepare: []string{r.location(t)}, Budget: 0}
 	r.pass(t, w)
 	if jobs := r.prepareJobs(t); len(jobs) != 0 {
 		t.Fatalf("queued prepare jobs with Budget == 0: %v", jobs)
@@ -990,7 +992,7 @@ func TestAnEvictedHDRRenditionIsMadeAgainOnlyOnDemand(t *testing.T) {
 		r.seedSpec(t, st, made.Hash(), sizes, -1)
 		r.exec(t, `INSERT INTO prepared_renditions (spec_hash, source_id, generation, segments, made, ready_at, kept_at)
 			VALUES ($1, $2, 0, $3, $3, now() - $4::interval, now() - $4::interval)`, made.Hash(), made.Source, segments, age)
-		w = &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: 1 << 40}
+		w = &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, PrepareHDR: []string{r.location(t)}, Budget: 1 << 40}
 		return r, st, w, made.Hash()
 	}
 	tombstoned := "SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND evicted_at IS NOT NULL AND ready_at IS NULL AND made = 0"
@@ -1080,7 +1082,7 @@ func TestARenditionWithNoRoomIsPassedOverSaidOnceAndPreparedWhenRoomFrees(t *tes
 		WHERE id = (SELECT reading_id FROM media_sources WHERE id = $1::uuid)`, shorter) // 20 s (~31 MB ceiling)
 
 	log, buf := newLogs()
-	w := &Worker{Pool: r.pool, Log: log, Prepare: []string{r.location(t)}, Budget: 1 << 30}
+	w := &Worker{Pool: r.pool, Log: log, Media: storetest.Open, Prepare: []string{r.location(t)}, Budget: 1 << 30}
 	// 50 MB of room: enough for the 20 s film and either film's sound, not for the 90 s film's picture.
 	r.exec(t, `INSERT INTO sweeps (name, store_bytes) VALUES ('permanent', $1)`, permanentLimit(w.Budget)-50_000_000)
 	outcomes := func(outcome string) float64 {
@@ -1351,7 +1353,7 @@ func TestPrepareHDROptInPreparesOnlyPQAndHLGAndRespectsBudget(t *testing.T) {
 	r.readAs(t, hdHLGSrc, media.Picture{Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10, Transfer: playback.HLG})
 
 	location := r.location(t)
-	w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{location}, Budget: 1 << 40}
+	w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, PrepareHDR: []string{location}, Budget: 1 << 40}
 
 	// 1. Zero viewer demand -> zero speculative HDR prepare jobs (neither AV1 nor HEVC).
 	r.pass(t, w)
@@ -1477,7 +1479,7 @@ func TestPreparedHDRIdleAdmissionYieldsToActivePlaybackWithFakeClock(t *testing.
 	clock := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	kernel := &fakeKernel{cpus: 8, bound: boundCPUSet, probe: 1.0}
 	w := &Worker{
-		ID: "idle-hdr-worker", Pool: r.pool, Log: r.log, Kernel: kernel,
+		ID: "idle-hdr-worker", Pool: r.pool, Log: r.log, Kernel: kernel, Media: storetest.Open,
 		Segments: r.segments, Budget: 20 * playback.GiB,
 		MemoryBudget: 8 * playback.GiB, ScratchBudget: 64 * playback.GiB,
 		PrepareHDR: []string{r.location(t)},
@@ -1631,7 +1633,7 @@ func TestRoomForPreparedResumesPartialRenditionInsteadOfStalling(t *testing.T) {
 
 			// End-to-end through w.prepare(): resumes from madeSegs instead of stalling budget_full.
 			r.exec(t, `UPDATE sweeps SET store_bytes = $1 WHERE name = 'segments'`, 25*playback.GiB)
-			w := &Worker{Pool: r.pool, Log: r.log, PrepareHDR: []string{r.location(t)}, Budget: budget}
+			w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, PrepareHDR: []string{r.location(t)}, Budget: budget}
 			r.pass(t, w)
 			var startSeg int
 			var raw []byte
@@ -1666,7 +1668,7 @@ func TestPrepareCombined1080pAnd4KHDRQueuesAndKeepsBoth(t *testing.T) {
 	r.readAs(t, uhdSDRSrc, uhdSDR)
 
 	location := r.location(t)
-	w := &Worker{Pool: r.pool, Log: r.log, Prepare: []string{location}, PrepareHDR: []string{location}, Budget: 1 << 40}
+	w := &Worker{Pool: r.pool, Log: r.log, Media: storetest.Open, Prepare: []string{location}, PrepareHDR: []string{location}, Budget: 1 << 40}
 
 	drain := func() []playback.Spec {
 		var specs []playback.Spec
