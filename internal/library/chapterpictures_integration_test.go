@@ -225,8 +225,8 @@ func TestAFullMadeStoreGetsNoMorePictures(t *testing.T) {
 
 // A job has its film's location and comes between the subtitles of a new file
 // and those of the existing library, and one that failed waits before it is
-// queued again: a store that is down for a minute must not use up a file's
-// attempts.
+// queued again: a job that fails the moment it starts must not use up a file's
+// attempts at once.
 func TestAChapterJobHasItsPlaceAndAFailedOneWaits(t *testing.T) {
 	f, _ := chapterFixture(t, true)
 	steppedClip(t, filepath.Join(f.media, "Stepped Film (2020).mkv"), 0, 20)

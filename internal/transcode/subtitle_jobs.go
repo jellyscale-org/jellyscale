@@ -736,7 +736,13 @@ func (w *Worker) queueChapterImages(ctx context.Context) error {
 	if err != nil || disagree {
 		return err
 	}
-	return library.EnqueueChapterImages(ctx, w.Pool, w.chapterSettings())
+	settings := w.chapterSettings()
+	for _, location := range settings.Locations {
+		if w.away(ctx, location) {
+			settings.Away = append(settings.Away, location)
+		}
+	}
+	return library.EnqueueChapterImages(ctx, w.Pool, settings)
 }
 
 // dropUnwantedSubtitleJobs removes the speculative passes queued for a location
@@ -1197,6 +1203,13 @@ func (w *Worker) finishSubtitleJob(finish context.Context, job subtitleJob, wate
 	if job.Kind == "pictures" {
 		w.finishPictureJob(finish, job, err, yielded || shuttingDown, log)
 		return
+	}
+	// A chapter job also counts a start against its film's version, apart from its own attempts.
+	var start *library.CountedStart
+	if unread && errors.As(err, &start) {
+		if err := start.GiveBack(finish, w.Pool); err != nil {
+			log.Warn("giving back the start of a chapter job that could not read its film failed", "source", job.Source, "error", err)
+		}
 	}
 	state, reason := "done", ""
 	// Only what is the file's doing is for good; see FillFonts for the fonts,

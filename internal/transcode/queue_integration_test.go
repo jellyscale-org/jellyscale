@@ -309,8 +309,8 @@ func TestShutdownDuringStartupIsNotAFailure(t *testing.T) {
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	stop := r.worker(t, func(w *Worker) {
 		wid = w.ID
-		// Keep the background asset sweep off w.Media so started fires only when the job opens its film.
-		w.NoAssetSweep = true
+		// Keep the background asset sweep and chapter queueing off w.Media so started fires only when the job opens its film.
+		w.NoAssetSweep, w.ChapterLocations = true, nil
 		w.Media = func(string) (store.Store, error) {
 			startOnce.Do(func() { close(started) })
 			<-release
