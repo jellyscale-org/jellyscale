@@ -78,6 +78,26 @@ Where `metricsListen` is set, every role serves the playback metrics listed unde
 
 A playback waits out what the server cannot give it yet, a segment ask no worker took in time or a made location that keeps failing: the player plays on what it has buffered, asks again, and keeps the delivery it was given, never a lower rendition. What the viewer waits on such refusals is charged to one recovery budget of 20 seconds, however often the player asks again: each refused ask is charged its whole hold of 7 seconds, however soon it was refused. A refusal that follows a quiet spell begins an incident, counted in `jellyscale_playback_recoveries_total{app,event,cause}` as `started` and logged as `a playback's ask was refused; it waits and asks again within its recovery budget`; incidents share the budget until it is whole again. A playback whose budget cannot pay the next hold ends at once at the viewer's place as `conversion-stopped` (`exhausted`, logged as `a playback's recovery budget is spent; it ends at the viewer's position`); forty seconds of playback at real time restore the budget (`reset`), and a pause, a seek or a player faster or slower than real time restores nothing. `jellyscale_playback_recovery_spent_seconds{event}` has the budget an incident had spent when it ended. The 20 and 40 seconds are engineering defaults, not part of the API.
 
+## Following one device in the log
+
+Every role logs JSON lines to its standard output. A line about a playback names it in `playback`, the TV, browser or phone it runs on in `device`, and that device's kind of app in `app` (`web`, `android-tv`, `android-mobile`, `apple-mobile` or `other`). Both ids are the ones `jellyscale playback list` prints, and `device` is the one `jellyscale account devices` lists beside the device's name. These lines name no device name, account, profile, address or credential.
+
+Each playback has one line when it starts and one when it ends, apart from the command-line ends below:
+
+- Start: `a playback started` for a file sent as it is (`kind` `file`), or for a converted one `a playback needs a new conversion`, `a playback reuses a delivery already made` or `a playback reuses a conversion in progress` (`kind` `picture-as-it-is` or `re-encode`; `whether a playback's delivery is made already could not be read` stands in for one of the three when Postgres does not say which). Each names the `title` and `version`.
+- End: `a playback ended` with `reason` `ended` (its app), `replaced`, `silent` or `access-changed`; or `a playback ended mid-film` with `reason` `conversion-stopped`, `film-changed` or `film-gone` and its `cause` and `fix`. Each names the `title`, `version` and `position_ms`, where in the film it was. The end of a player that fell silent is written by the `api` role within 15 seconds of the two-minute silence running out. A playback ended by `jellyscale playback stop`, or by an account losing its approval from the command line, has no end line in the server's log.
+
+A refused Play is `a Play was refused`, with its `device`, `app` and `title` and no `playback`. A seven-day-old playback record is gone, but its lines last as long as your logs do.
+
+To follow a TV, take its `device` id and keep the lines that carry it, in time order; to follow one of its plays, keep those of one `playback`. With the replicas' logs gathered into one file and [`jq`](https://jqlang.org/):
+
+```sh
+jq -cRn '[inputs | fromjson? | select(.device == "DEVICE")] | sort_by(.time)[]' jellyscale.log
+jq -cRn '[inputs | fromjson? | select(.playback == "PLAYBACK")] | sort_by(.time)[]' jellyscale.log
+```
+
+The second also finds lines that name the playback but not its device, as a worker's conversion job lines do; a line that names only a `spec` is found by the `spec` of the playback's start line.
+
 ## Listing and stopping live playbacks
 
 Both commands read and write Postgres only: they call no running server, need no secret but the database password, and refuse a database this release has not brought up to date.

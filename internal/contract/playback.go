@@ -352,7 +352,7 @@ func (server *Server) getPlaybackDelivery(writer http.ResponseWriter, request *h
 }
 
 func (server *Server) endPlayback(writer http.ResponseWriter, request *http.Request, params map[string]string) {
-	if err := server.deps.Playback.End(request.Context(), viewerOf(request).DeviceID, params["playbackId"]); err != nil {
+	if err := server.deps.Playback.End(request.Context(), viewerOf(request).DeviceID, viewerOf(request).App, params["playbackId"]); err != nil {
 		server.refusePlayback(writer, "endPlayback", err)
 		return
 	}

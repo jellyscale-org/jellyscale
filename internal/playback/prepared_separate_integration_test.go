@@ -622,7 +622,7 @@ func TestRefusedPlayPreservesVideoKeptAtAndLostAudioResets(t *testing.T) {
 	audioStream := PlanStream{Spec: audioRend, Hash: audioRend.Hash(), OutputVersion: spec.OutputVersion, ReadingID: versions[0].ID, LengthMs: length / ticksPerMs}
 	callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
-	_, _, _ = service.madeStream(callCtx, callCtx, "pb", "a0", audioStream, false, transcode.Viewer{PlaySessionID: "pb", UserID: who.ProfileID, DeviceID: "pb", Item: audioRend.Item}, 2, 0)
+	_, _, _ = service.madeStream(callCtx, callCtx, Link{PlaybackID: "pb"}, "a0", audioStream, false, transcode.Viewer{PlaySessionID: "pb", UserID: who.ProfileID, DeviceID: "pb", Item: audioRend.Item}, 2, 0)
 	if n := countSQL(t, pool, `SELECT count(*) FROM prepared_renditions WHERE spec_hash = $1 AND generation = 2 AND ready_at IS NULL`, audioRend.Hash()); n != 1 {
 		t.Fatalf("expected stream madeStream to reset lost prepared audio segment 2 to gen 2, count=%d", n)
 	}

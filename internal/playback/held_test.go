@@ -40,8 +40,8 @@ func TestAJudgedReportIsCountedByWhatItBroughtAndWhetherAnAskWasHeld(t *testing.
 		{"nothing brought, an ask held", reportOutcome{sample: judged(true)}, "ok", true},
 		{"a warning, no ask held", reportOutcome{sample: judged(false), behind: &behindNotice{}}, "warned", false},
 		{"a warning, an ask held", reportOutcome{sample: judged(true), behind: &behindNotice{}}, "warned", true},
-		{"the end, an ask held", reportOutcome{sample: judged(true), ended: &fellBehindEnd{}}, "ended", true},
-		{"the end that also warned is the end", reportOutcome{sample: judged(false), behind: &behindNotice{}, ended: &fellBehindEnd{}}, "ended", false},
+		{"the end, an ask held", reportOutcome{sample: judged(true), ended: &endedPlayback{}}, "ended", true},
+		{"the end that also warned is the end", reportOutcome{sample: judged(false), behind: &behindNotice{}, ended: &endedPlayback{}}, "ended", false},
 		{"nothing judged", reportOutcome{sample: madeSample{aheadMs: 99_000, held: true}}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

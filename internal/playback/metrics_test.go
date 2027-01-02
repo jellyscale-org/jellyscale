@@ -43,14 +43,14 @@ func TestPlaybackEventsAreCountedByPublishedReasonAndCause(t *testing.T) {
 	refusal := FilmUnreadable
 	why := causeOf(refusal)
 	refusedBefore := counterValue(t, playRefusals.WithLabelValues("other", string(refusal), why.code))
-	service.logPlayRefused(titleID, versionID, refusal, why, "", nil)
+	service.logPlayRefused(titleID, versionID, refusal, why, "", "", nil)
 	if got := counterValue(t, playRefusals.WithLabelValues("other", string(refusal), why.code)) - refusedBefore; got != 1 {
 		t.Errorf("a refused Play added %v refusals, want 1", got)
 	}
 	endedReason := FilmChanged
 	endedWhy := causeOf(endedReason)
 	endedBefore := counterValue(t, playbackEnds.WithLabelValues("other", string(endedReason), endedWhy.code))
-	service.logEnded(playbackID, titleID, versionID, 1000, endedReason, endedWhy, "")
+	service.logEnded(endedPlayback{ID: playbackID, TitleID: titleID, VersionID: versionID, PositionMs: 1000, Reason: string(endedReason)}, "", endedWhy)
 	if got := counterValue(t, playbackEnds.WithLabelValues("other", string(endedReason), endedWhy.code)) - endedBefore; got != 1 {
 		t.Errorf("a mid-film end added %v ended, want 1", got)
 	}

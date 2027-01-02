@@ -55,6 +55,8 @@ type Request struct {
 	ShowSigns    bool
 	StartMs      *int64
 	Device       Device
+	// deviceID is who.DeviceID, for the line of a refused Play.
+	deviceID string
 	// MaxBitrate is the viewer's cap on the media delivered, in bits per
 	// second; 0 for none. A film's own picture is delivered under it only where
 	// what was measured of it holds the cap (keeps); else a capped Play is
@@ -416,6 +418,7 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 	defer cancel()
 	ctx = explaining(ctx)
 	request = request.limited(service.MaxPicture)
+	request.deviceID = who.DeviceID
 	var all []candidate
 	defer func() { service.logRefused(ctx, request, all, err) }()
 	request.looks = service.newLooks()
@@ -445,8 +448,8 @@ func (service *Service) Start(ctx context.Context, who Who, request Request) (_ 
 		return Started{}, service.restated(ctx, who, request, copies, checking, err)
 	}
 	countCappedPlay(request, chosen)
-	service.logConversion(ctx, started.ID, request.TitleID, chosen, started.StartMs, delivery)
 	if !request.dry {
+		service.logStart(ctx, who, request.App, started.ID, request.TitleID, chosen, started.StartMs, delivery)
 		service.enqueueNextEpisode(nextEpisodeRequestOf(who, request, chosen))
 	}
 	return started, nil
@@ -483,9 +486,7 @@ func (service *Service) startFrom(ctx context.Context, who Who, request Request,
 // begins at started_at, so a playback with no report yet counts by its start.
 // The device lock keeps a report from refreshing one between the count and the
 // end, and two Plays on the device from counting the same playbacks.
-type evictedPlayback struct{ ID, ProfileID string }
-
-func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) ([]evictedPlayback, error) {
+func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string) ([]endedPlayback, error) {
 	if err := lockDevice(ctx, tx, deviceID); err != nil {
 		return nil, err
 	}
@@ -497,12 +498,21 @@ func (service *Service) makeRoom(ctx context.Context, tx pgx.Tx, deviceID string
 		WHERE id IN (
 			SELECT id FROM playbacks WHERE device_id = $1::uuid AND `+liveAtSQL(4, 3)+`
 			ORDER BY reported_at DESC, id DESC OFFSET $2)
-		RETURNING id::text, profile_id::text`,
+		RETURNING `+endedColumns,
 		deviceID, perDevice-1, service.silenceMs(), clock)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[evictedPlayback])
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[endedPlayback])
+}
+
+// stopReplaced writes the end of each playback a Play replaced and stops its
+// work. They are the same device's, so the Play's app names theirs.
+func (service *Service) stopReplaced(ctx context.Context, replaced []endedPlayback, app string) {
+	for _, old := range replaced {
+		logEnd(service.log(), old, app)
+		service.stopWork(ctx, old.ID, old.ProfileID, old.DeviceID)
+	}
 }
 
 // candidates are the title's versions, as its details list them, then those
@@ -1810,7 +1820,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 	if err != nil {
 		return Started{}, "", false, err
 	}
-	var evicted []evictedPlayback
+	var evicted []endedPlayback
 	var started Started
 	// The plan and answer are built from the conversion that actually won admission: a prepared candidate may fall
 	// back to the live one on a slow worker, and neither the stored plan nor how may describe the other.
@@ -1903,9 +1913,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		}
 		err = pgx.BeginFunc(ctx, service.Pool, func(tx pgx.Tx) error { return insertPlayback(tx, nil) })
 		if err == nil {
-			for _, old := range evicted {
-				service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
-			}
+			service.stopReplaced(ctx, evicted, request.App)
 		}
 		return started, "", err == nil, err
 	}
@@ -1924,9 +1932,7 @@ func (service *Service) commitFor(ctx context.Context, who Who, request Request,
 		return Started{}, "", false, nil
 	}
 	each.joining = false
-	for _, old := range evicted {
-		service.stopWork(ctx, old.ID, old.ProfileID, who.DeviceID)
-	}
+	service.stopReplaced(ctx, evicted, request.App)
 	return started, delivery, true, nil
 }
 

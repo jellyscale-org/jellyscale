@@ -93,14 +93,15 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 		{"an account at its playback limit", asked, versions(asked), AccountStreamLimit, context.Background(), "", "account-stream-limit", causeOf(AccountStreamLimit).why, causeOf(AccountStreamLimit).fix, true},
 	} {
 		t.Run(each.name, func(t *testing.T) {
-			request := Request{TitleID: title, VersionID: each.askedVersion}
+			const device = "10000000-0000-4000-8000-00000000000d"
+			request := Request{TitleID: title, VersionID: each.askedVersion, App: "web", deviceID: device}
 			lines := logged(t, func() { (&Service{}).logRefused(each.ctx, request, each.all, each.err) })
 			if len(lines) != 1 {
 				t.Fatalf("%d lines, want one: %v", len(lines), lines)
 			}
 			line := lines[0]
 			want := map[string]any{"msg": "a Play was refused", "title": title, "version": each.version,
-				"reason": each.reason, "cause": each.cause, "fix": each.fix}
+				"reason": each.reason, "cause": each.cause, "fix": each.fix, "device": device, "app": "web"}
 			for key, value := range want {
 				if line[key] != value {
 					t.Errorf("%s = %v, want %v", key, line[key], value)
@@ -112,7 +113,7 @@ func TestARefusedPlayIsLoggedWithItsTitleVersionCauseAndFix(t *testing.T) {
 			if _, ok := line["time"]; !ok {
 				t.Errorf("the line has no time")
 			}
-			for _, key := range []string{"profile", "device", "playback", "link", "secret"} {
+			for _, key := range []string{"profile", "playback", "link", "secret"} {
 				if _, ok := line[key]; ok {
 					t.Errorf("the line names %s", key)
 				}
@@ -230,7 +231,7 @@ func TestATrackUnavailableRefusalLogsTheRequestedTrack(t *testing.T) {
 		if lines[0]["audio_track"] != audioID || lines[0]["subtitle_track"] != subtitleID {
 			t.Errorf("got %v, want audio_track=%s subtitle_track=%s", lines[0], audioID, subtitleID)
 		}
-		for _, forbidden := range []string{"profile", "device", "playback", "link", "secret"} {
+		for _, forbidden := range []string{"profile", "playback", "link", "secret"} {
 			if _, ok := lines[0][forbidden]; ok {
 				t.Errorf("the line names %s", forbidden)
 			}

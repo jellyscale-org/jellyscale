@@ -186,24 +186,25 @@ const (
 // recordRecovery tells the operator what became of a playback's incident, in the
 // log and the counters: why it began or ended, and the budget it had spent, which
 // an end also measures. A reset has no cause.
-func (service *Service) recordRecovery(event recoveryEvent, playbackID, app string, why cause, used time.Duration) {
+func (service *Service) recordRecovery(event recoveryEvent, playbackID, deviceID, app string, why cause, used time.Duration) {
 	label := "none"
 	if event != recoveryReset {
 		label = causeLabel(why)
 	}
 	recoveries.WithLabelValues(people.AppKind(app), string(event), label).Inc()
-	attrs := []any{"event", string(event), "playback", playbackID, "used_s", used.Seconds(), "budget_s", service.recovery().Seconds()}
+	log := playbackLog(service.log(), playbackID, deviceID, app)
+	attrs := []any{"event", string(event), "used_s", used.Seconds(), "budget_s", service.recovery().Seconds()}
 	switch event {
 	case recoveryStarted:
-		service.log().Warn("a playback's ask was refused; it waits and asks again within its recovery budget", append(attrs, "cause", why.why, "fix", why.fix)...)
+		log.Warn("a playback's ask was refused; it waits and asks again within its recovery budget", append(attrs, "cause", why.why, "fix", why.fix)...)
 	case recoveryEscalated:
-		service.log().Warn("a playback escalated to a sustainable alternative rendition", append(attrs, "cause", why.why, "fix", why.fix)...)
+		log.Warn("a playback escalated to a sustainable alternative rendition", append(attrs, "cause", why.why, "fix", why.fix)...)
 	case recoveryExhausted:
 		recoverySpent.WithLabelValues(string(event)).Observe(used.Seconds())
-		service.log().Warn("a playback's recovery budget is spent; it ends at the viewer's position", append(attrs, "cause", why.why, "fix", why.fix)...)
+		log.Warn("a playback's recovery budget is spent; it ends at the viewer's position", append(attrs, "cause", why.why, "fix", why.fix)...)
 	case recoveryReset:
 		recoverySpent.WithLabelValues(string(event)).Observe(used.Seconds())
-		service.log().Info("a playback played on healthily; its recovery budget is whole again", attrs...)
+		log.Info("a playback played on healthily; its recovery budget is whole again", attrs...)
 	}
 }
 
@@ -242,11 +243,11 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 	}
 	if err != nil {
 		// Nothing says what the viewer has waited, so the wait goes on: a playback is not ended on a guess.
-		service.log().Warn("charging a refused ask to its playback's recovery failed", "playback", link.PlaybackID, "error", err)
+		service.linkLog(link).Warn("charging a refused ask to its playback's recovery failed", "error", err)
 		return WaitAgain
 	}
 	if began {
-		service.recordRecovery(recoveryStarted, link.PlaybackID, link.App, why, row.used)
+		service.recordRecovery(recoveryStarted, link.PlaybackID, link.DeviceID, link.App, why, row.used)
 	}
 	// Escalate on 2nd distinct starvation incident within the 40 s reset window,
 	// when the recovery budget is exhausted, or immediately when the last
@@ -263,11 +264,11 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 			return WaitAgain
 		}
 		if escErr != nil {
-			service.log().Warn("escalating a starved playback failed", "playback", link.PlaybackID, "error", escErr)
+			service.linkLog(link).Warn("escalating a starved playback failed", "error", escErr)
 		}
 		if escalated {
 			if applied {
-				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, why, row.used)
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.DeviceID, link.App, why, row.used)
 			}
 			return StreamMoved
 		}
@@ -278,7 +279,7 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 			endCause = renditionLockedUnsustainable
 		}
 		return service.endWith(ctx, link, ConversionStopped, endCause, func() {
-			service.recordRecovery(recoveryExhausted, link.PlaybackID, link.App, endCause, row.used)
+			service.recordRecovery(recoveryExhausted, link.PlaybackID, link.DeviceID, link.App, endCause, row.used)
 			beforeStop()
 		})
 	}

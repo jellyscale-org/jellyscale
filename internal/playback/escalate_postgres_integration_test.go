@@ -137,7 +137,7 @@ func TestCommitEscalationRollsBackOnRaceOrEndAndDistinguishesEnded(t *testing.T)
 			}
 			who := Who{DeviceID: deviceID, ProfileID: uuid.NewString()}
 			_, refusal, _, _, _, reserveErr := service.reserve(ctx, who, uuid.NewString(), conv, 0, playbackID, false, func(tx pgx.Tx, final *conversion) error {
-				return service.commitEscalationTx(ctx, tx, playbackID, "p", "old-spec-hash", "", "hls:old-spec-hash", nil, 60_000, streamLanguages{}, Request{}, chosen, final, 0, bottleneckWorkerLost, noWorkerTook)
+				return service.commitEscalationTx(ctx, tx, Link{PlaybackID: playbackID}, "p", "old-spec-hash", "", "hls:old-spec-hash", nil, 60_000, streamLanguages{}, Request{}, chosen, final, 0, bottleneckWorkerLost, noWorkerTook)
 			}, noJoinWait(), false)
 			if refusal != "" {
 				t.Fatalf("reserve refused with %q instead of invoking commit callback", refusal)
@@ -213,7 +213,7 @@ func TestCommitEscalationOnFallenBackCopyBlocksAndStopsFallbackHash(t *testing.T
 		conversion: final,
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return service.commitEscalationTx(ctx, tx, playbackID, "p", copyHash, "", "hls:"+copyHash, nil, 60_000, streamLanguages{}, Request{}, chosen, final, 0, bottleneckWorkerLost, noWorkerTook)
+		return service.commitEscalationTx(ctx, tx, Link{PlaybackID: playbackID}, "p", copyHash, "", "hls:"+copyHash, nil, 60_000, streamLanguages{}, Request{}, chosen, final, 0, bottleneckWorkerLost, noWorkerTook)
 	}); err != nil {
 		t.Fatalf("commitEscalationTx: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestCommitEscalationRefusesUnapprovedVersionForLimitedProfile(t *testing.T)
 		conversion: &conversion{made: spec.Spec{Source: "src-unapproved", Width: 1280, Height: 720, Recode: "h264"}},
 	}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return service.commitEscalationTx(ctx, tx, playbackID, "p", "old-spec-hash", "", "hls:old-spec-hash", nil, 60_000, streamLanguages{}, Request{TitleID: titleID}, chosen, chosen.conversion, 0, bottleneckWorkerLost, noWorkerTook)
+		return service.commitEscalationTx(ctx, tx, Link{PlaybackID: playbackID}, "p", "old-spec-hash", "", "hls:old-spec-hash", nil, 60_000, streamLanguages{}, Request{TitleID: titleID}, chosen, chosen.conversion, 0, bottleneckWorkerLost, noWorkerTook)
 	})
 	if !errors.Is(err, errMoveAccessChanged) {
 		t.Fatalf("commitEscalationTx(unapproved version) = %v, want errMoveAccessChanged", err)

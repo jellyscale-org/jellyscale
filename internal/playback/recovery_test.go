@@ -385,10 +385,10 @@ func TestRecoveryEventsAreCountedLoggedAndTheBudgetSpentMeasured(t *testing.T) {
 	startedCount, _ := spentSeconds(t, recoveryStarted)
 
 	lines := logged(t, func() {
-		service.recordRecovery(recoveryStarted, playbackID, "web", noWorkerTook, 6*time.Second)
-		service.recordRecovery(recoveryExhausted, playbackID, "web", storeKeptFailing, 21*time.Second)
-		service.recordRecovery(recoveryReset, playbackID, "web", cause{}, 12*time.Second)
-		service.recordRecovery(recoveryStarted, playbackID, "web", cause{code: "dynamic-value-7f3a9c2b"}, 0)
+		service.recordRecovery(recoveryStarted, playbackID, "device", "web", noWorkerTook, 6*time.Second)
+		service.recordRecovery(recoveryExhausted, playbackID, "device", "web", storeKeptFailing, 21*time.Second)
+		service.recordRecovery(recoveryReset, playbackID, "device", "web", cause{}, 12*time.Second)
+		service.recordRecovery(recoveryStarted, playbackID, "device", "web", cause{code: "dynamic-value-7f3a9c2b"}, 0)
 	})
 
 	for _, each := range []struct {

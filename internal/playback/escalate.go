@@ -709,7 +709,7 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 					var cacheErr error
 					cached, cacheErr = service.Making.CachedWebVTT(ctx, link.TitleID, chosen.copy.ID, chosen.copy.Token, *chosen.webVTT, chosen.picks.subtitle.Derived)
 					if cacheErr != nil {
-						service.log().Warn("checking cached subtitle before stream move failed", "playback", link.PlaybackID, "error", cacheErr)
+						service.linkLog(link).Warn("checking cached subtitle before stream move failed", "error", cacheErr)
 					}
 				}
 				if !cached {
@@ -727,7 +727,7 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 			// Never wait on joining workers during escalation: pick a ready
 			// sustainable alternative now.
 			commit := func(tx pgx.Tx, final *conversion) error {
-				return service.commitEscalationTx(ctx, tx, link.PlaybackID, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
+				return service.commitEscalationTx(ctx, tx, link, activeName, current.Hash, currentFallbackHash, currentKey, triedFailed, currentDurationMs, currentLangs, req, chosen, final, startMs, bottleneck, because)
 			}
 			if chosen.conversion.prepared {
 				var kept bool
@@ -809,7 +809,8 @@ func (service *Service) escalate(ctx context.Context, link Link, bottleneck bott
 func (service *Service) commitEscalationTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	playbackID, expectedActive, oldHash, oldFallbackHash, currentKey string,
+	link Link,
+	expectedActive, oldHash, oldFallbackHash, currentKey string,
 	triedFailed []string,
 	currentDurationMs int64,
 	currentLangs streamLanguages,
@@ -820,6 +821,7 @@ func (service *Service) commitEscalationTx(
 	bottleneck bottleneckKind,
 	because cause,
 ) error {
+	playbackID := link.PlaybackID
 	var planRaw []byte
 	var existingFailed []string
 	var existingLost []string
@@ -1019,8 +1021,8 @@ func (service *Service) commitEscalationTx(
 			}
 		}
 	}
-	service.log().Warn("playback escalated to a new rendition stream",
-		"playback", playbackID, "from_stream", expectedActive, "to_stream", nextName,
+	service.linkLog(link).Warn("playback escalated to a new rendition stream",
+		"from_stream", expectedActive, "to_stream", nextName,
 		"from_spec", oldHash, "to_spec", newStream.Hash, "version", chosen.version.ID,
 		"position_ms", startMs, "bottleneck", string(bottleneck), "cause", because.why,
 		"prepared", final.prepared, "codec", newHow.Picture.Codec, "shown", newHow.Picture.Shown,

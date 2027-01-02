@@ -114,6 +114,8 @@ func TestAReportInFlightDoesNotMakeAPlayEvictTheWatchedPlayback(t *testing.T) {
 	if got := deploy.count(`SELECT count(*) FROM playbacks WHERE ended_because = 'replaced'`); got != 1 {
 		t.Errorf("%d replaced playbacks, want the silent peer only", got)
 	}
+	deploy.wantOneLine("a playback ended", "playback", silent.ID, map[string]any{"reason": "replaced", "app": "android-mobile",
+		"device": deploy.text(`SELECT device_id::text FROM playbacks WHERE id = $1::uuid`, silent.ID)})
 }
 
 // A report that crosses the silence limit while a Play counts live playbacks

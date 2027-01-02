@@ -15,6 +15,7 @@ import (
 
 	"jellyscale/internal/collection"
 	"jellyscale/internal/media"
+	"jellyscale/internal/people"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/store"
 	"jellyscale/internal/transcode"
@@ -144,7 +145,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 	// An ask for a re-encode that waits is noted on its playback, for the operator's
 	// figures only. No report judges a copy, so nothing would read the note of one.
 	if stream.Reencoded {
-		defer service.watchHold(ctx, link.PlaybackID)()
+		defer service.watchHold(ctx, link)()
 	}
 	if cut.fellBack && fallbackAllowed(stream) && !link.FallbackRecorded {
 		service.recordFallback(ctx, link, stream)
@@ -169,7 +170,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 					return nil, WaitAgain
 				} else if errors.Is(sErr, store.ErrNotFound) {
 					if _, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name); stopErr != nil {
-						slog.Warn("leaving unselected audio streams at audio bound failed", "playback", link.PlaybackID, "stream", name, "error", stopErr)
+						service.linkLog(link).Warn("leaving unselected audio streams at audio bound failed", "stream", name, "error", stopErr)
 					}
 				}
 			} else if errors.Is(wErr, transcode.ErrStopped) {
@@ -179,14 +180,14 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 			}
 		}
 	}
-	found, activeStream, err := service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
+	found, activeStream, err := service.madeStream(ctx, reading, link, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
 	for attempts := 0; attempts < 3 && errors.Is(err, transcode.ErrBusy) && reading.Err() == nil && link.Plan.isSeparateAudio() && stream.Spec.AudioOnly; attempts++ {
 		stopped, stopErr := service.stopUnselectedAudio(reading, link.PlaybackID, name)
 		if stopErr != nil || !stopped {
 			break
 		}
 		transcode.ResetSegmentRefusal(ctx)
-		found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
+		found, activeStream, err = service.madeStream(ctx, reading, link, name, stream, cut.fellBack && fallbackAllowed(stream), viewer, n, start)
 	}
 	var failed transcode.FailedError
 	if errors.As(err, &failed) && !cut.fellBack && fallbackAllowed(stream) {
@@ -196,7 +197,7 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 				service.recordFallback(ctx, link, stream)
 			}
 			transcode.ResetSegmentRefusal(ctx)
-			found, activeStream, err = service.madeStream(ctx, reading, link.PlaybackID, name, stream, true, viewer, n, start)
+			found, activeStream, err = service.madeStream(ctx, reading, link, name, stream, true, viewer, n, start)
 		}
 	}
 	if err == nil && held.Stop() {
@@ -224,13 +225,13 @@ func (service *Service) Segment(ctx context.Context, link Link, name, segment st
 // not; each media segment leads with its own init, which a player takes as a
 // new one, so either follows the other.
 func (service *Service) made(ctx context.Context, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, error) {
-	seg, _, err := service.madeStream(ctx, ctx, "", "", stream, fellBack, viewer, n, start)
+	seg, _, err := service.madeStream(ctx, ctx, Link{}, "", stream, fellBack, viewer, n, start)
 	return seg, err
 }
 
 // madeStream is made, returning the stream actually served (which differs when
 // a lost prepared rendition pins itself to its live equivalent).
-func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, error) {
+func (service *Service) madeStream(dbCtx, ctx context.Context, link Link, streamName string, stream PlanStream, fellBack bool, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, error) {
 	// The segment asked for is what bounds how far ahead its job runs.
 	if !fellBack {
 		_, generation, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
@@ -242,7 +243,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 			stored, sErr := service.Making.Stored(ctx, stream.Hash, generation, n)
 			if sErr == nil {
 				if stream.Reencoded || stream.Spec.AudioOnly {
-					service.keepAhead(ctx, stream, generation, viewer, n)
+					service.keepAhead(ctx, link, stream, generation, viewer, n)
 				}
 				return stored, stream, nil
 			}
@@ -255,7 +256,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 			}
 			if stream.Spec.Prepared && !stream.Spec.AudioOnly && service.Pool != nil {
 				if whole, wErr := transcode.PreparedWhole(ctx, service.Pool, stream.Hash); wErr == nil && !whole {
-					if liveSeg, liveStream, ok, lErr := service.preparedLiveFallback(dbCtx, ctx, playbackID, streamName, stream, viewer, n, start); ok {
+					if liveSeg, liveStream, ok, lErr := service.preparedLiveFallback(dbCtx, ctx, link, streamName, stream, viewer, n, start); ok {
 						return liveSeg, liveStream, lErr
 					}
 				}
@@ -266,7 +267,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 			return nil, stream, err
 		}
 		if stream.Reencoded && !stream.Spec.AudioOnly {
-			service.keepAhead(ctx, stream, generation, viewer, n)
+			service.keepAhead(ctx, link, stream, generation, viewer, n)
 		}
 		if stream.PreparedFallback || switchedGen {
 			found, err = service.withInit(ctx, found, stream.Hash, generation, n)
@@ -280,7 +281,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 	}
 	if first {
 		transcode.CountFallback()
-		service.logFallback(stream, viewer.PlaySessionID, fallbackDetails(stream, nil))
+		service.logFallback(stream, link, fallbackDetails(stream, nil))
 	}
 	// The copy's pieces are watched too, as they are sent: no removal takes them meanwhile.
 	_, copied, err := service.Making.WatchFirst(ctx, viewer, stream.Hash, n)
@@ -310,7 +311,7 @@ func (service *Service) madeStream(dbCtx, ctx context.Context, playbackID, strea
 // requests on the live hash (never mixing raw prepared fragments after a live
 // init). It never writes live-preset bytes under the prepared hash, and
 // prepends the live stream's init segment so decoders switch cleanly.
-func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbackID, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
+func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, link Link, streamName string, stream PlanStream, viewer transcode.Viewer, n, start int) (*transcode.StoredSegment, PlanStream, bool, error) {
 	if stream.Spec.AudioOnly || stream.OutputVersion != spec.OutputVersion {
 		// Never overwrite an old-version prepared stream in place with a hash
 		// computed under this build's output version. Let PlanSegment use a
@@ -333,21 +334,21 @@ func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbac
 	liveHash := live.Hash()
 	liveStream := stream
 	liveStream.Spec, liveStream.Hash, liveStream.PreparedFallback = live, liveHash, true
-	service.pinPreparedLiveFallback(dbCtx, playbackID, streamName, liveStream)
+	service.pinPreparedLiveFallback(dbCtx, link, streamName, liveStream)
 	first, liveGen, err := service.Making.WatchFirst(ctx, viewer, liveHash, n)
 	if err != nil {
 		return nil, liveStream, true, err
 	}
 	if first {
-		slog.Info("a prepared rendition's segments are missing and no worker holds its viewer job; serving the live conversion",
-			"prepared_spec", stream.Hash, "live_spec", liveHash, "playback", viewer.PlaySessionID, "reason", adm.Reason)
+		service.linkLog(link).Info("a prepared rendition's segments are missing and no worker holds its viewer job; serving the live conversion",
+			"prepared_spec", stream.Hash, "live_spec", liveHash, "reason", adm.Reason)
 	}
 	encoded, err := service.Making.PlanSegment(ctx, live, liveHash, liveGen, stream.OutputVersion, viewer, n, start)
 	if err != nil {
 		return nil, liveStream, true, err
 	}
 	if stream.Reencoded && !stream.Spec.AudioOnly {
-		service.keepAhead(ctx, liveStream, liveGen, viewer, n)
+		service.keepAhead(ctx, link, liveStream, liveGen, viewer, n)
 	}
 	seg, err := service.withInit(ctx, encoded, liveHash, liveGen, n)
 	return seg, liveStream, true, err
@@ -356,13 +357,14 @@ func (service *Service) preparedLiveFallback(dbCtx, ctx context.Context, playbac
 // pinPreparedLiveFallback atomically replaces plan.streams[streamName] with
 // liveStream while it is still pinned to a prepared spec so subsequent segment
 // requests, fallBehind, and whyFailed all follow the active live hash.
-func (service *Service) pinPreparedLiveFallback(ctx context.Context, playbackID, streamName string, liveStream PlanStream) {
+func (service *Service) pinPreparedLiveFallback(ctx context.Context, link Link, streamName string, liveStream PlanStream) {
+	playbackID := link.PlaybackID
 	if service.Pool == nil || playbackID == "" || streamName == "" {
 		return
 	}
 	raw, err := json.Marshal(liveStream)
 	if err != nil {
-		slog.Warn("encoding live fallback plan stream failed", "playback", playbackID, "stream", streamName, "error", err)
+		service.linkLog(link).Warn("encoding live fallback plan stream failed", "stream", streamName, "error", err)
 		return
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, databaseWait)
@@ -372,7 +374,7 @@ func (service *Service) pinPreparedLiveFallback(ctx context.Context, playbackID,
 		WHERE id = $1::uuid AND ended_at IS NULL
 			AND COALESCE((plan->'streams'->$2->'spec'->>'Prepared')::boolean, false)`,
 		playbackID, streamName, raw); err != nil {
-		slog.Warn("pinning prepared playback to live fallback failed", "playback", playbackID, "stream", streamName, "live_spec", liveStream.Hash, "error", err)
+		service.linkLog(link).Warn("pinning prepared playback to live fallback failed", "stream", streamName, "live_spec", liveStream.Hash, "error", err)
 	}
 }
 
@@ -386,7 +388,7 @@ const keepAheadWait = 15 * time.Second
 // a segment found is sent when it is found, and never held up, or turned into a wait,
 // by the placement locks keep-ahead may wait on. A job not queued here is queued by a
 // later ask, or the viewer's job is started by the ask that finds the segment missing.
-func (service *Service) keepAhead(ctx context.Context, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
+func (service *Service) keepAhead(ctx context.Context, link Link, stream PlanStream, generation int, viewer transcode.Viewer, n int) {
 	if n < 0 {
 		return // The init is no place in the film.
 	}
@@ -399,7 +401,7 @@ func (service *Service) keepAhead(ctx context.Context, stream PlanStream, genera
 		defer cancel()
 		defer service.keeping.Delete(key)
 		if err := service.queueAhead(ctx, stream, generation, viewer, n); err != nil {
-			slog.Warn("queueing a conversion ahead of a playback failed", "playback", viewer.PlaySessionID, "error", err)
+			service.linkLog(link).Warn("queueing a conversion ahead of a playback failed", "error", err)
 		}
 	}()
 }
@@ -511,6 +513,8 @@ func otherVersionLogAttrs(link Link, streamName string, stream PlanStream, err e
 	}
 	attrs := []any{
 		"playback", link.PlaybackID,
+		"device", link.DeviceID,
+		"app", people.AppKind(link.App),
 		"stream", streamName,
 		"spec", stream.Hash,
 		"job_output_version", jobVersion,
@@ -536,7 +540,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			service.log().Warn("an alternate audio rendition could not start: no worker of its output version is running", attrs...)
 			return NotOffered
 		case errors.As(err, &failed):
-			slog.Warn("an alternate audio rendition failed; keeping playback alive", "playback", link.PlaybackID, "stream", streamName, "why", failed.Reason)
+			service.linkLog(link).Warn("an alternate audio rendition failed; keeping playback alive", "stream", streamName, "why", failed.Reason)
 			return NotOffered
 		case errors.Is(err, transcode.ErrSuperseded):
 			return service.heldBack(ctx, err)
@@ -562,7 +566,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		}
 		if escalated {
 			if applied {
-				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, jobOutputVersionMismatch, 0)
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.DeviceID, link.App, jobOutputVersionMismatch, 0)
 				service.log().Warn("a playback moved to a new rendition stream after an output-version mismatch", attrs...)
 			}
 			return StreamMoved
@@ -575,14 +579,14 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		return service.end(ctx, link, ConversionStopped, endCause)
 	case errors.Is(err, transcode.ErrNoWorker):
 		return service.waitOut(ctx, link, streamName, ask, noWorkerTook, bottleneckWorkerLost, true, func() {
-			slog.Warn("a conversion stopped: no worker took its job", "error", err)
+			service.linkLog(link).Warn("a conversion stopped: no worker took its job", "error", err)
 		})
 	case errors.Is(err, transcode.ErrBusy):
 		return service.waitOut(ctx, link, streamName, ask, noWorkerTook, bottleneckStarvation, false, func() {
-			slog.Warn("a conversion stopped: no worker took its job", "error", err)
+			service.linkLog(link).Warn("a conversion stopped: no worker took its job", "error", err)
 		})
 	case errors.As(err, &failed):
-		slog.Warn("a conversion stopped: its job failed", "why", failed.Reason)
+		service.linkLog(link).Warn("a conversion stopped: its job failed", "why", failed.Reason)
 		defer service.lookAfterFailure(ctx, link)
 		why, storeHash := service.whyFailed(ctx, link, stream)
 		if storeHash != "" {
@@ -594,11 +598,11 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 				return WaitAgain
 			}
 			if escErr != nil {
-				slog.Warn("escalating a store-bound failed playback failed", "playback", link.PlaybackID, "error", escErr)
+				service.linkLog(link).Warn("escalating a store-bound failed playback failed", "error", escErr)
 			}
 			if escalated {
 				if applied {
-					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, storeSlow, 0)
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.DeviceID, link.App, storeSlow, 0)
 				}
 				return StreamMoved
 			}
@@ -606,7 +610,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			if locked {
 				endCause = renditionLockedUnsustainable
 			}
-			return service.endWith(ctx, link, why, endCause, func() { service.noteSlowEnd(ctx, storeHash, "store", link.App) })
+			return service.endWith(ctx, link, why, endCause, func() { service.noteSlowEnd(ctx, link, storeHash, "store") })
 		}
 		if why == ConversionStopped {
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, jobFailed)
@@ -617,11 +621,11 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 				return WaitAgain
 			}
 			if escErr != nil {
-				slog.Warn("escalating a failed playback failed", "playback", link.PlaybackID, "error", escErr)
+				service.linkLog(link).Warn("escalating a failed playback failed", "error", escErr)
 			}
 			if escalated {
 				if applied {
-					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, jobFailed, 0)
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.DeviceID, link.App, jobFailed, 0)
 				}
 				return StreamMoved
 			}
@@ -634,8 +638,8 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		return service.end(ctx, link, why, causeOf(why))
 	case transcode.IsStoreError(err):
 		return service.waitOut(ctx, link, streamName, ask, storeKeptFailing, bottleneckStore, false, func() {
-			slog.Error("a conversion stopped: the made location kept failing")
-			service.noteSlowEnd(ctx, stream.Hash, "store", link.App)
+			service.linkLog(link).Error("a conversion stopped: the made location kept failing")
+			service.noteSlowEnd(ctx, link, stream.Hash, "store")
 		})
 	case errors.Is(err, transcode.ErrSuperseded): // The viewer seeked on: the player asks again where it landed.
 		return service.heldBack(ctx, err)
@@ -673,7 +677,7 @@ func (service *Service) whyFailed(ctx context.Context, link Link, stream PlanStr
 	state, err := collection.CopyState(ctx, service.Pool, link.Plan.CopyID, link.Plan.Token)
 	switch {
 	case err != nil:
-		slog.Warn("a failed conversion's film could not be looked at", "error", err)
+		service.linkLog(link).Warn("a failed conversion's film could not be looked at", "error", err)
 	case state == collection.CopyGone:
 		return FilmGone, ""
 	case state == collection.CopyChanged:
@@ -704,7 +708,7 @@ func (service *Service) storeAnswers(ctx context.Context, link Link) {
 		return
 	}
 	if _, err := service.Pool.Exec(ctx, `UPDATE playbacks SET store_failing_since = NULL WHERE id = $1::uuid`, link.PlaybackID); err != nil {
-		slog.Warn("forgetting that the made location failed a playback failed", "error", err)
+		service.linkLog(link).Warn("forgetting that the made location failed a playback failed", "error", err)
 	}
 }
 
@@ -716,7 +720,7 @@ func (service *Service) end(ctx context.Context, link Link, why Refusal, because
 
 func (service *Service) endWith(ctx context.Context, link Link, why Refusal, because cause, beforeStop func()) error {
 	if _, err := service.endBecause(ctx, link, why, because, beforeStop); err != nil {
-		slog.Warn("a playback whose conversion stopped could not be ended", "error", err)
+		service.linkLog(link).Warn("a playback whose conversion stopped could not be ended", "error", err)
 		return WaitAgain
 	}
 	return Ended
@@ -762,7 +766,7 @@ func (service *Service) cut(ctx context.Context, link Link, stream PlanStream) (
 		return streamCut{}, WaitAgain
 	}
 	if !known {
-		slog.Warn("a conversion stopped: its film's keyframe index changed")
+		service.linkLog(link).Warn("a conversion stopped: its film's keyframe index changed")
 		return streamCut{}, service.end(ctx, link, ConversionStopped, indexChanged)
 	}
 	return cut, nil

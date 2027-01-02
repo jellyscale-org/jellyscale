@@ -57,7 +57,7 @@ const (
 // buffered ahead of the viewer, once more after a recovery and falling behind
 // afresh, and once more on the report that ends it, which comes only once the
 // film made ahead is spent: a viewer with film ahead plays on.
-// No record holds a credential, a link's secret, or who watched.
+// No record holds a credential, a link's secret, or the viewer's profile.
 func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Made Tide (2004).mp4":   sdr360(t, "navy", 12),
@@ -73,6 +73,9 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 	why, _ := cause[0]["cause"].([]any)
 	if len(why) == 0 || cause[0]["version"] != first.VersionID || cause[0]["item"] == "" || cause[0]["spec"] == "" || cause[0]["delivery"] != "new" {
 		t.Errorf("new-conversion record %v, want its cause, version %s, item, spec and delivery new", cause[0], first.VersionID)
+	}
+	if device := deploy.text(`SELECT device_id::text FROM playbacks WHERE id = $1::uuid`, first.ID); cause[0]["device"] != device || cause[0]["app"] != "android-mobile" {
+		t.Errorf("new-conversion record %v, want device %s of the android-mobile app", cause[0], device)
 	}
 	names := deploy.segmentNames(first)
 	deploy.waitForSegments(first, names, len(names)-1)
@@ -183,13 +186,13 @@ func TestAConversionLogsItsCauseItsJobReuseAndFallingBehind(t *testing.T) {
 		t.Errorf("falling-behind record %v, want its job, item and spec", record)
 	}
 
-	var profile, device string
-	if err := conn.QueryRow(context.Background(), `SELECT profile_id::text, device_id::text FROM playbacks WHERE id = $1::uuid`, behind.ID).Scan(&profile, &device); err != nil {
+	var profile string
+	if err := conn.QueryRow(context.Background(), `SELECT profile_id::text FROM playbacks WHERE id = $1::uuid`, behind.ID).Scan(&profile); err != nil {
 		t.Fatal(err)
 	}
 	logs := deploy.logs()
 	for what, secret := range map[string]string{"the credential": deploy.credential, "a link's secret": secretOf(t, behind.Link),
-		"the viewer's profile": profile, "the viewer's device": device} {
+		"the viewer's profile": profile} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("the log holds %s", what)
 		}

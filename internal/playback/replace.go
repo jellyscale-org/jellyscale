@@ -39,7 +39,7 @@ func (service *Service) liveTitlePlaybacks(ctx context.Context, who Who, titleID
 		}
 		var plan Plan
 		if err := json.Unmarshal(raw, &plan); err != nil {
-			slog.Warn("decoding live playback plan failed; skipping replacement candidate", "playback", id, "error", err)
+			slog.Warn("decoding live playback plan failed; skipping replacement candidate", "playback", id, "device", who.DeviceID, "error", err)
 			continue
 		}
 		found = append(found, replacedPlayback{id: id, plan: plan})

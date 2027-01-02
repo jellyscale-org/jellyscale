@@ -61,15 +61,17 @@ func TestPlaybackEventsAreCountedByTheKindOfApp(t *testing.T) {
 		count      func(app string)
 	}{
 		{"jellyscale_play_refusals_total", Collectors(nil, Silence), map[string]string{"reason": "film-gone", "cause": "film_gone"},
-			func(app string) { service.logPlayRefused(id, id, FilmGone, causeOf(FilmGone), app, nil) }},
+			func(app string) { service.logPlayRefused(id, id, FilmGone, causeOf(FilmGone), id, app, nil) }},
 		{"jellyscale_playback_ended_total", Collectors(nil, Silence), map[string]string{"reason": "film-changed", "cause": "film_changed"},
-			func(app string) { service.logEnded(id, id, id, 1000, FilmChanged, causeOf(FilmChanged), app) }},
+			func(app string) {
+				service.logEnded(endedPlayback{ID: id, DeviceID: id, TitleID: id, VersionID: id, PositionMs: 1000, Reason: string(FilmChanged)}, app, causeOf(FilmChanged))
+			}},
 		{"jellyscale_playback_recoveries_total", Collectors(nil, Silence), map[string]string{"event": "started", "cause": "no_worker_took"},
-			func(app string) { service.recordRecovery(recoveryStarted, id, app, noWorkerTook, time.Second) }},
+			func(app string) { service.recordRecovery(recoveryStarted, id, id, app, noWorkerTook, time.Second) }},
 		{"jellyscale_playback_fall_behind_total", transcode.Collectors(), map[string]string{"cause": "machine"},
 			func(app string) {
-				service.emitFallBehind(&fallBehindNotice{cause: "machine"}, app)
-				service.noteSlowEnd(context.Background(), "spec", "machine", app)
+				service.emitFallBehind(service.log(), &fallBehindNotice{cause: "machine"}, app)
+				service.noteSlowEnd(context.Background(), Link{App: app}, "spec", "machine")
 			}},
 	} {
 		before := byApp(t, event.collectors, event.metric, event.labels)

@@ -18,12 +18,15 @@ func (service *Service) log() *slog.Logger {
 	return service.Log
 }
 
-// logConversion says, once per Play of a converted version, why it converts and
-// whether its delivery is made already, in progress or new. The playback, title,
-// version, item and spec name it; no viewer, device or link does.
-func (service *Service) logConversion(ctx context.Context, playbackID, titleID string, chosen candidate, startMs int64, delivery string) {
+// logStart writes the one line of a started playback. A converted one says why
+// it converts and whether its delivery is made already, in progress or new. The
+// playback, device, app, title, version, item and spec name it; no viewer or
+// link does.
+func (service *Service) logStart(ctx context.Context, who Who, app, playbackID, titleID string, chosen candidate, startMs int64, delivery string) {
+	log := playbackLog(service.log(), playbackID, who.DeviceID, app)
 	converted := chosen.conversion
 	if converted == nil || service.Making == nil {
+		log.Info("a playback started", "title", titleID, "version", chosen.version.ID, "kind", "file")
 		return
 	}
 	hash := converted.made.Hash()
@@ -35,7 +38,7 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 	if converted.reencoded {
 		kind = "re-encode"
 	}
-	attrs := []any{"playback", playbackID, "title", titleID, "version", chosen.version.ID, "item", converted.made.Item,
+	attrs := []any{"title", titleID, "version", chosen.version.ID, "item", converted.made.Item,
 		"spec", hash, "output_version", spec.OutputVersion, "kind", kind, "cause", converted.why}
 	if converted.separate != nil {
 		attrs = append(attrs, "separate_audio", true)
@@ -44,17 +47,17 @@ func (service *Service) logConversion(ctx context.Context, playbackID, titleID s
 		var err error
 		delivery, err = service.Making.Delivery(ctx, hash, start, converted.layout.Count())
 		if err != nil {
-			service.log().Warn("whether a playback's delivery is made already could not be read", append(attrs, "error", err)...)
+			log.Warn("whether a playback's delivery is made already could not be read", append(attrs, "error", err)...)
 			return
 		}
 	}
 	switch delivery {
 	case transcode.DeliveryMade:
-		service.log().Info("a playback reuses a delivery already made", append(attrs, "delivery", delivery)...)
+		log.Info("a playback reuses a delivery already made", append(attrs, "delivery", delivery)...)
 	case transcode.DeliveryInProgress:
-		service.log().Info("a playback reuses a conversion in progress", append(attrs, "delivery", delivery)...)
+		log.Info("a playback reuses a conversion in progress", append(attrs, "delivery", delivery)...)
 	default:
-		service.log().Info("a playback needs a new conversion", append(attrs, "delivery", delivery)...)
+		log.Info("a playback needs a new conversion", append(attrs, "delivery", delivery)...)
 	}
 }
 
@@ -108,15 +111,15 @@ func (service *Service) fallingBehind(ctx context.Context, tx pgx.Tx, playbackID
 }
 
 // emitBehind logs one collected fall-behind warning after its report committed.
-func (service *Service) emitBehind(notice *behindNotice) {
+func (service *Service) emitBehind(notice *behindNotice, deviceID, app string) {
 	if notice == nil {
 		return
 	}
-	attrs := []any{"playback", notice.playback, "job", notice.job, "spec", notice.sample.hash, "item", notice.sample.item,
+	attrs := []any{"job", notice.job, "spec", notice.sample.hash, "item", notice.sample.item,
 		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "held", notice.sample.held, "made_s", float64(notice.sample.acrossMs) / 1000,
 		"shortfall_s", float64(notice.sample.shortfallMs) / 1000}
 	if notice.jobErr != nil {
 		attrs = append(attrs, "job_error", notice.jobErr)
 	}
-	service.log().Warn("a conversion is falling behind real time; its playback ends if it stays behind", attrs...)
+	playbackLog(service.log(), notice.playback, deviceID, app).Warn("a conversion is falling behind real time; its playback ends if it stays behind", attrs...)
 }

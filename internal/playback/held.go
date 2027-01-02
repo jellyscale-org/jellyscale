@@ -66,13 +66,13 @@ func (ask *heldAsk) note(ticks <-chan time.Time, beat func(held time.Duration, a
 // watchHold has a segment ask that waits past heldAfter note itself on its
 // playback's row, so the report of any replica reads it. The answered it returns
 // ends the watch with the ask, and never waits for Postgres.
-func (service *Service) watchHold(ctx context.Context, playbackID string) (answered func()) {
+func (service *Service) watchHold(ctx context.Context, link Link) (answered func()) {
 	ask := &heldAsk{asked: time.Now(), answered: make(chan struct{})}
 	timer := time.AfterFunc(heldAfter, func() {
 		ticks := time.NewTicker(heldBeat)
 		defer ticks.Stop()
 		ask.note(ticks.C, func(held time.Duration, at time.Time) bool {
-			return service.beat(context.WithoutCancel(ctx), playbackID, held, at)
+			return service.beat(context.WithoutCancel(ctx), link, held, at)
 		})
 	})
 	return func() {
@@ -84,18 +84,18 @@ func (service *Service) watchHold(ctx context.Context, playbackID string) (answe
 // beat notes the ask and counts it when it is late. It says whether to go on: a
 // failed note is said once and ends the watch, so the figures miss this ask and
 // the ask is answered as ever.
-func (service *Service) beat(ctx context.Context, playbackID string, held time.Duration, at time.Time) bool {
+func (service *Service) beat(ctx context.Context, link Link, held time.Duration, at time.Time) bool {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	late, err := service.beatHeld(ctx, playbackID, held, at)
+	late, err := service.beatHeld(ctx, link.PlaybackID, held, at)
 	if err != nil {
-		service.log().Warn("noting that a segment ask is held failed; the held-ask figures miss it", "playback", playbackID, "error", err)
+		service.linkLog(link).Warn("noting that a segment ask is held failed; the held-ask figures miss it", "error", err)
 		return false
 	}
 	if late {
 		heldAfterWarning.Inc()
-		service.log().Info("a segment ask was held more than 4 s after the report that warned of a fall behind",
-			"playback", playbackID, "held_s", float64(held.Milliseconds())/1000)
+		service.linkLog(link).Info("a segment ask was held more than 4 s after the report that warned of a fall behind",
+			"held_s", float64(held.Milliseconds())/1000)
 	}
 	return true
 }

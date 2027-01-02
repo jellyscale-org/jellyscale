@@ -622,7 +622,7 @@ func TestEscalatedRecoveryEventCountedAndLogged(t *testing.T) {
 	service := &Service{}
 	before := counterValue(t, recoveries.WithLabelValues("web", "escalated", noWorkerTook.code))
 	lines := logged(t, func() {
-		service.recordRecovery(recoveryEscalated, playbackID, "web", noWorkerTook, 7*time.Second)
+		service.recordRecovery(recoveryEscalated, playbackID, "device", "web", noWorkerTook, 7*time.Second)
 	})
 	if got := counterValue(t, recoveries.WithLabelValues("web", "escalated", noWorkerTook.code)) - before; got != 1 {
 		t.Fatalf("escalated counter delta = %v, want 1", got)

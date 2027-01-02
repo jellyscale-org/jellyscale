@@ -264,11 +264,10 @@ func lostProperties(source media.Picture, fb spec.Spec, hasSource bool) []string
 	return lost
 }
 
-func (service *Service) logFallback(stream PlanStream, playbackID string, info fallbackInfo) {
+func (service *Service) logFallback(stream PlanStream, link Link, info fallbackInfo) {
 	attrs := []any{
 		"version", stream.ReadingID,
 		"codec", stream.Fallback.Spec.Recode,
-		"playback", playbackID,
 		"reason", fallbackReasonIndexWrong,
 	}
 	if len(info.lost) > 0 {
@@ -283,7 +282,7 @@ func (service *Service) logFallback(stream PlanStream, playbackID string, info f
 			"range_preservation", info.how.Picture.RangePreservation,
 		)
 	}
-	service.log().Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong", attrs...)
+	service.linkLog(link).Warn("a stream sent with its picture as it is goes on as an encode of the same codec: its film's keyframe index proved wrong", attrs...)
 }
 
 func isSoundReason(code string) bool {
@@ -399,7 +398,7 @@ func (service *Service) recordFallback(ctx context.Context, link Link, stream Pl
 		return err
 	})
 	if err != nil {
-		service.log().Warn("recording fallback delivery state failed; the next segment retries it", "playback", link.PlaybackID, "error", err)
+		service.linkLog(link).Warn("recording fallback delivery state failed; the next segment retries it", "error", err)
 	}
 }
 
