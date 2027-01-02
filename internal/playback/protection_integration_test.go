@@ -97,7 +97,7 @@ func TestPlaybackAccessChangedAndDevicePlaying(t *testing.T) {
 	if _, err := service.Report(ctx, deviceID, playbackID, 2000, false); !errors.Is(err, AccessChanged) {
 		t.Fatalf("Report after EndForDevice = %v, want AccessChanged", err)
 	}
-	if allowed, err := people.DevicePlaybackAllowed(ctx, pool, deviceID, parentID); err != nil || allowed {
+	if allowed, _, err := people.DevicePlaybackAllowed(ctx, pool, deviceID, parentID); err != nil || allowed {
 		t.Fatalf("DevicePlaybackAllowed(parent on limited) = %v, %v; want false, nil", allowed, err)
 	}
 }

@@ -64,19 +64,19 @@ func TestNewAccountsSeeNothingAndAccountApproval(t *testing.T) {
 		accountID, profileID, credHash[:]).Scan(&deviceID); err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || allowed {
+	if allowed, _, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || allowed {
 		t.Fatalf("DevicePlaybackAllowed(unapproved) = %v, %v; want false", allowed, err)
 	}
 	if _, err := ApproveAccount(ctx, pool, accountID); err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || !allowed {
+	if allowed, _, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || !allowed {
 		t.Fatalf("DevicePlaybackAllowed(approved) = %v, %v; want true", allowed, err)
 	}
 	if _, err := UnapproveAccount(ctx, pool, accountID); err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || allowed {
+	if allowed, _, err := DevicePlaybackAllowed(ctx, pool, deviceID, profileID); err != nil || allowed {
 		t.Fatalf("DevicePlaybackAllowed(unapproved again) = %v, %v; want false", allowed, err)
 	}
 }

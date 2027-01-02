@@ -562,7 +562,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 		}
 		if escalated {
 			if applied {
-				service.recordRecovery(recoveryEscalated, link.PlaybackID, jobOutputVersionMismatch, 0)
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, jobOutputVersionMismatch, 0)
 				service.log().Warn("a playback moved to a new rendition stream after an output-version mismatch", attrs...)
 			}
 			return StreamMoved
@@ -598,7 +598,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			}
 			if escalated {
 				if applied {
-					service.recordRecovery(recoveryEscalated, link.PlaybackID, storeSlow, 0)
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, storeSlow, 0)
 				}
 				return StreamMoved
 			}
@@ -606,7 +606,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			if locked {
 				endCause = renditionLockedUnsustainable
 			}
-			return service.endWith(ctx, link, why, endCause, func() { service.noteSlowEnd(ctx, storeHash, "store") })
+			return service.endWith(ctx, link, why, endCause, func() { service.noteSlowEnd(ctx, storeHash, "store", link.App) })
 		}
 		if why == ConversionStopped {
 			escalated, applied, locked, escErr := service.escalate(ctx, link, bottleneckWorkerLost, jobFailed)
@@ -621,7 +621,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 			}
 			if escalated {
 				if applied {
-					service.recordRecovery(recoveryEscalated, link.PlaybackID, jobFailed, 0)
+					service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, jobFailed, 0)
 				}
 				return StreamMoved
 			}
@@ -635,7 +635,7 @@ func (service *Service) handleSegmentFailed(ctx context.Context, link Link, stre
 	case transcode.IsStoreError(err):
 		return service.waitOut(ctx, link, streamName, ask, storeKeptFailing, bottleneckStore, false, func() {
 			slog.Error("a conversion stopped: the made location kept failing")
-			service.noteSlowEnd(ctx, stream.Hash, "store")
+			service.noteSlowEnd(ctx, stream.Hash, "store", link.App)
 		})
 	case errors.Is(err, transcode.ErrSuperseded): // The viewer seeked on: the player asks again where it landed.
 		return service.heldBack(ctx, err)
@@ -715,7 +715,7 @@ func (service *Service) end(ctx context.Context, link Link, why Refusal, because
 }
 
 func (service *Service) endWith(ctx context.Context, link Link, why Refusal, because cause, beforeStop func()) error {
-	if _, err := service.endBecause(ctx, link.PlaybackID, why, because, beforeStop); err != nil {
+	if _, err := service.endBecause(ctx, link, why, because, beforeStop); err != nil {
 		slog.Warn("a playback whose conversion stopped could not be ended", "error", err)
 		return WaitAgain
 	}

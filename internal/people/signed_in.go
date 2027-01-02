@@ -30,28 +30,35 @@ func DevicePinRequiredIn(ctx context.Context, tx pgx.Tx, deviceID string) (bool,
 }
 
 // DevicePlaybackAllowed reports whether a playback started under
-// playbackProfileID may continue streaming on deviceID. It refuses signed-out
-// devices, unapproved accounts, devices awaiting the household PIN, and
-// playbacks from another profile once the device is acting as a limited
-// profile.
-func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, playbackProfileID string) (bool, error) {
+// playbackProfileID may continue streaming on deviceID, and the app of a device
+// that may. It refuses signed-out devices, unapproved accounts, devices awaiting
+// the household PIN, and playbacks from another profile once the device is
+// acting as a limited profile.
+func DevicePlaybackAllowed(ctx context.Context, pool *pgxpool.Pool, deviceID, playbackProfileID string) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
-	return DevicePlaybackAllowedIn(ctx, pool, deviceID, playbackProfileID)
+	return devicePlayback(ctx, pool, deviceID, playbackProfileID)
 }
 
-// DevicePlaybackAllowedIn is DevicePlaybackAllowed over any pool or transaction.
+// DevicePlaybackAllowedIn is DevicePlaybackAllowed over any pool or
+// transaction, without the app.
 func DevicePlaybackAllowedIn(ctx context.Context, q RowQuerier, deviceID, playbackProfileID string) (bool, error) {
-	var allowed bool
-	err := q.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM devices JOIN accounts ON `+signedInPredicate+`
+	allowed, _, err := devicePlayback(ctx, q, deviceID, playbackProfileID)
+	return allowed, err
+}
+
+func devicePlayback(ctx context.Context, q RowQuerier, deviceID, playbackProfileID string) (bool, string, error) {
+	var app string
+	err := q.QueryRow(ctx, `SELECT devices.app FROM devices JOIN accounts ON `+signedInPredicate+`
 		JOIN profiles ON profiles.id = (`+actingProfileSQL+`)
 		WHERE devices.id = $1::uuid
 			AND accounts.approved
 			AND NOT (accounts.pin_hash IS NOT NULL AND devices.pin_required)
-			AND (NOT profiles.limited OR profiles.id = $2::uuid)
-	)`, deviceID, playbackProfileID).Scan(&allowed)
-	return allowed, err
+			AND (NOT profiles.limited OR profiles.id = $2::uuid)`, deviceID, playbackProfileID).Scan(&app)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil
+	}
+	return err == nil, app, err
 }
 
 // AccountDevicesIn is the ids of the account's signed-in devices, read in the
@@ -69,10 +76,15 @@ func AccountDevicesIn(ctx context.Context, tx pgx.Tx, accountID string) ([]strin
 // the caller's transaction and locking the device row shared so a concurrent
 // profile selection orders before or after the caller.
 func DeviceProfileIn(ctx context.Context, tx pgx.Tx, deviceID string) (string, error) {
-	var profileID string
-	err := tx.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text FROM devices JOIN accounts ON `+signedInPredicate+`
-		WHERE devices.id = $1::uuid FOR SHARE OF devices`, deviceID).Scan(&profileID)
+	profileID, _, err := DeviceProfileAppIn(ctx, tx, deviceID)
 	return profileID, err
+}
+
+// DeviceProfileAppIn is DeviceProfileIn with the device's app.
+func DeviceProfileAppIn(ctx context.Context, tx pgx.Tx, deviceID string) (profileID, app string, err error) {
+	err = tx.QueryRow(ctx, `SELECT (`+actingProfileSQL+`)::text, devices.app FROM devices JOIN accounts ON `+signedInPredicate+`
+		WHERE devices.id = $1::uuid FOR SHARE OF devices`, deviceID).Scan(&profileID, &app)
+	return profileID, app, err
 }
 
 // ActingProfile returns the profile a signed-in device currently acts as,

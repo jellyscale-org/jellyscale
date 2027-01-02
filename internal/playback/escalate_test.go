@@ -620,11 +620,11 @@ func TestNextStreamNameAndNo720pOverloadRung(t *testing.T) {
 func TestEscalatedRecoveryEventCountedAndLogged(t *testing.T) {
 	const playbackID = "10000000-0000-4000-8000-000000000099"
 	service := &Service{}
-	before := counterValue(t, recoveries.WithLabelValues("escalated", noWorkerTook.code))
+	before := counterValue(t, recoveries.WithLabelValues("web", "escalated", noWorkerTook.code))
 	lines := logged(t, func() {
-		service.recordRecovery(recoveryEscalated, playbackID, noWorkerTook, 7*time.Second)
+		service.recordRecovery(recoveryEscalated, playbackID, "web", noWorkerTook, 7*time.Second)
 	})
-	if got := counterValue(t, recoveries.WithLabelValues("escalated", noWorkerTook.code)) - before; got != 1 {
+	if got := counterValue(t, recoveries.WithLabelValues("web", "escalated", noWorkerTook.code)) - before; got != 1 {
 		t.Fatalf("escalated counter delta = %v, want 1", got)
 	}
 	if len(lines) != 1 || lines[0]["event"] != "escalated" || lines[0]["playback"] != playbackID {

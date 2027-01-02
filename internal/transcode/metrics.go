@@ -55,7 +55,7 @@ var (
 		Help: "Made-store Stat checks made by a chunk check to see whether a segment is already stored, by location and result (ok, not_found, failed)."}, []string{"location", "result"})
 	fallBehindEnds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_playback_fall_behind_total",
-		Help: "Converted playbacks ended because the film fell behind real time, by cause (machine, store or film)."}, []string{"cause"})
+		Help: "Converted playbacks ended because the film fell behind real time, by the kind of app and cause (machine, store or film)."}, []string{"app", "cause"})
 	preparedOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "jellyscale_prepared_outcomes_total",
 		Help: "Prepared rendition outcomes on this worker: queued, ready, failed, preempted, evicted or regenerated (once per job, completion, eviction or regeneration), and budget_full or no_idle_worker (once per prepare pass that waits)."}, []string{"outcome"})
@@ -315,8 +315,9 @@ func countJobHardwareRun(kind string, decode gpuDecode, copied, vaapiEnc bool) {
 // CountFallback counts a stream that went on as an encode of the same codec (jellyscale_copy_fallbacks_total).
 func CountFallback() { copyFallbacks.Inc() }
 
-// CountFallBehind counts a playback ended because its conversion fell behind real time.
-func CountFallBehind(cause string) { fallBehindEnds.WithLabelValues(cause).Inc() }
+// CountFallBehind counts a playback ended because its conversion fell behind
+// real time. app is a kind from People's closed list.
+func CountFallBehind(app, cause string) { fallBehindEnds.WithLabelValues(app, cause).Inc() }
 
 func countReaped(workers []string, jobs []int64) {
 	reaped.WithLabelValues("workers").Add(float64(len(workers)))

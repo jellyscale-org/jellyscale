@@ -22,7 +22,7 @@ func TestARefusedAskOfAPlaybackThatEndedMeanwhileIsAnsweredEndedAndChargesNothin
 			// The ask's hold has run out, so no answer here waits for it.
 			expired := make(chan struct{})
 			close(expired)
-			startedBefore := counterValue(t, recoveries.WithLabelValues("started", why.code))
+			startedBefore := counterValue(t, recoveries.WithLabelValues("other", "started", why.code))
 
 			var got error
 			lines := logged(t, func() {
@@ -40,7 +40,7 @@ func TestARefusedAskOfAPlaybackThatEndedMeanwhileIsAnsweredEndedAndChargesNothin
 			if len(lines) != 0 {
 				t.Errorf("an ended playback logged %v, want nothing", lines)
 			}
-			if added := counterValue(t, recoveries.WithLabelValues("started", why.code)) - startedBefore; added != 0 {
+			if added := counterValue(t, recoveries.WithLabelValues("other", "started", why.code)) - startedBefore; added != 0 {
 				t.Errorf("an ended playback counted %v incidents, want none", added)
 			}
 			var charged bool

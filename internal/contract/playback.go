@@ -222,7 +222,7 @@ func (server *Server) startPlayback(writer http.ResponseWriter, request *http.Re
 	viewer := viewerOf(request)
 	started, err := server.deps.Playback.Start(request.Context(),
 		playback.Who{DeviceID: viewer.DeviceID, ProfileID: viewer.ProfileID, AccountID: viewer.AccountID},
-		playback.Request{TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
+		playback.Request{App: viewer.App, TitleID: titleID, Versions: versions, VersionID: body.VersionID, StartMs: body.StartMs,
 			AudioTrackID: body.AudioTrackID, SubtitleTrackID: body.SubtitleTrackID, RenditionID: body.RenditionID,
 			PreferredAudioLanguage: softHint(body.PreferredAudioLanguage), PreferredSubtitleLanguage: softHint(body.PreferredSubtitleLanguage),
 			SubtitleMode: body.SubtitleMode, ShowSigns: body.ShowSigns,

@@ -47,6 +47,29 @@
           "text": "All",
           "value": "$__all"
         }
+      },
+      {
+        "name": "app",
+        "label": "App",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(jellyscale_playbacks_active{namespace=~\"$namespace\"}, app)",
+          "refId": "StandardVariableQuery"
+        },
+        "definition": "label_values(jellyscale_playbacks_active{namespace=~\"$namespace\"}, app)",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "refresh": 2,
+        "sort": 1,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
       }
     ]
   },
@@ -72,7 +95,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (namespace, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"})) or vector(0)",
+          "expr": "sum(max by (namespace, app, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\",app=~\"$app\"})) or vector(0)",
           "legendFormat": ""
         }
       ],
@@ -117,7 +140,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_play_refusals_total{namespace=~\"$namespace\"}[24h])) or vector(0)",
+          "expr": "sum(increase(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[24h])) or vector(0)",
           "legendFormat": ""
         }
       ],
@@ -247,7 +270,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\"}[24h])) or vector(0)",
+          "expr": "sum(increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[24h])) or vector(0)",
           "legendFormat": ""
         }
       ],
@@ -548,7 +571,7 @@
       "gridPos": {
         "x": 0,
         "y": 9,
-        "w": 12,
+        "w": 6,
         "h": 8
       },
       "targets": [
@@ -558,7 +581,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (state, delivery) (max by (namespace, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\"}))",
+          "expr": "sum by (state, delivery) (max by (namespace, app, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\",app=~\"$app\"}))",
           "legendFormat": "{{state}} ({{delivery}})"
         }
       ],
@@ -585,6 +608,53 @@
       "description": "Cluster-wide live playbacks by state (playing/paused) and delivery (file/converted/reencoded), deduplicated per namespace. No per-viewer or per-title labels are exported."
     },
     {
+      "id": 64,
+      "type": "timeseries",
+      "title": "Active playbacks by app",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 9,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (app) (max by (namespace, app, state, delivery) (jellyscale_playbacks_active{namespace=~\"$namespace\",app=~\"$app\"}))",
+          "legendFormat": "{{app}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Cluster-wide live playbacks by the kind of app playing (web, android-tv, android-mobile, apple-mobile, other), deduplicated per namespace. A playback whose device has signed out counts as other."
+    },
+    {
       "id": 11,
       "type": "timeseries",
       "title": "Play refusals by reason and cause",
@@ -605,7 +675,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_play_refusals_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (reason, cause) (increase(jellyscale_play_refusals_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -746,7 +816,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason, cause) (increase(jellyscale_playback_ended_total{namespace=~\"$namespace\"}[$__rate_interval])) or on() vector(0)",
+          "expr": "sum by (reason, cause) (increase(jellyscale_playback_ended_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval])) or on() vector(0)",
           "legendFormat": "{{reason}} ({{cause}})"
         }
       ],
@@ -802,7 +872,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (event, cause) (increase(jellyscale_playback_recoveries_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (event, cause) (increase(jellyscale_playback_recoveries_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval]))",
           "legendFormat": "recovery {{event}} ({{cause}})"
         },
         {
@@ -811,7 +881,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (cause) (increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (cause) (increase(jellyscale_playback_fall_behind_total{namespace=~\"$namespace\",app=~\"$app\"}[$__rate_interval]))",
           "legendFormat": "fell behind ({{cause}})"
         },
         {

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"jellyscale/internal/people"
 )
 
 // RecoveryBudget is how long a playback keeps waiting for what the server cannot
@@ -184,12 +186,12 @@ const (
 // recordRecovery tells the operator what became of a playback's incident, in the
 // log and the counters: why it began or ended, and the budget it had spent, which
 // an end also measures. A reset has no cause.
-func (service *Service) recordRecovery(event recoveryEvent, playbackID string, why cause, used time.Duration) {
+func (service *Service) recordRecovery(event recoveryEvent, playbackID, app string, why cause, used time.Duration) {
 	label := "none"
 	if event != recoveryReset {
 		label = causeLabel(why)
 	}
-	recoveries.WithLabelValues(string(event), label).Inc()
+	recoveries.WithLabelValues(people.AppKind(app), string(event), label).Inc()
 	attrs := []any{"event", string(event), "playback", playbackID, "used_s", used.Seconds(), "budget_s", service.recovery().Seconds()}
 	switch event {
 	case recoveryStarted:
@@ -244,7 +246,7 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 		return WaitAgain
 	}
 	if began {
-		service.recordRecovery(recoveryStarted, link.PlaybackID, why, row.used)
+		service.recordRecovery(recoveryStarted, link.PlaybackID, link.App, why, row.used)
 	}
 	// Escalate on 2nd distinct starvation incident within the 40 s reset window,
 	// when the recovery budget is exhausted, or immediately when the last
@@ -265,7 +267,7 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 		}
 		if escalated {
 			if applied {
-				service.recordRecovery(recoveryEscalated, link.PlaybackID, why, row.used)
+				service.recordRecovery(recoveryEscalated, link.PlaybackID, link.App, why, row.used)
 			}
 			return StreamMoved
 		}
@@ -276,7 +278,7 @@ func (service *Service) waitOut(ctx context.Context, link Link, streamName strin
 			endCause = renditionLockedUnsustainable
 		}
 		return service.endWith(ctx, link, ConversionStopped, endCause, func() {
-			service.recordRecovery(recoveryExhausted, link.PlaybackID, endCause, row.used)
+			service.recordRecovery(recoveryExhausted, link.PlaybackID, link.App, endCause, row.used)
 			beforeStop()
 		})
 	}

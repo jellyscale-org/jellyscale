@@ -118,7 +118,7 @@ func (server *Server) sendPlaybackFile(writer http.ResponseWriter, request *http
 // endLink ends the playback for what its link found, and refuses the link as
 // any ended one is.
 func (server *Server) endLink(writer http.ResponseWriter, ctx context.Context, link playback.Link, reason playback.Refusal) {
-	if err := server.deps.Playback.EndBecause(ctx, link.PlaybackID, reason); err != nil {
+	if err := server.deps.Playback.EndBecause(ctx, link, reason); err != nil {
 		LogFailure("getPlaybackFile", "a changed or missing film's playback could not be ended")
 	}
 	server.refuse(writer, string(playback.Ended), "")

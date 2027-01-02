@@ -127,9 +127,9 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 	var refusal Refusal
 	if !errors.As(err, &refusal) {
 		if db.IsAway(err) {
-			service.logPlayRefused(request.TitleID, "", WaitAgain, databaseAway, nil)
+			service.logPlayRefused(request.TitleID, "", WaitAgain, databaseAway, request.App, nil)
 		} else if errors.Is(err, context.DeadlineExceeded) {
-			service.logPlayRefused(request.TitleID, "", WaitAgain, timeoutCause(ctx, err), nil)
+			service.logPlayRefused(request.TitleID, "", WaitAgain, timeoutCause(ctx, err), request.App, nil)
 		}
 		return
 	}
@@ -183,7 +183,7 @@ func (service *Service) logRefused(ctx context.Context, request Request, all []c
 			SubtitleMissing: request.SubtitleTrackID != nil,
 		}
 	}
-	service.logPlayRefused(request.TitleID, version, refusal, why, inputs, attrs...)
+	service.logPlayRefused(request.TitleID, version, refusal, why, request.App, inputs, attrs...)
 }
 
 // timeoutCause is the fixed cause of a wait that ran out, told by what kind
@@ -222,11 +222,11 @@ func connectionTimedOut(err error) bool {
 		strings.Contains(err.Error(), "conn closed")
 }
 
-func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, inputs any, attrs ...any) {
+func (service *Service) logPlayRefused(titleID, versionID string, refusal Refusal, why cause, app string, inputs any, attrs ...any) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	line := append([]any{"title", titleID, "version", versionID, "reason", string(refusal), "cause", why.why, "fix", why.fix}, attrs...)
 	slog.Info("a Play was refused", line...)
-	countPlayRefusal(refusal, why)
+	countPlayRefusal(refusal, why, app)
 	service.recordFailure("refused", titleID, versionID, refusal, why, inputs)
 }
 
@@ -245,10 +245,10 @@ func resolvedIDs(titleID, versionID string) (string, string) {
 // logEnded writes the one line of a playback that ended mid-film: its title,
 // version and position, the reason its next report is given, the cause and the
 // fix. Its time is the record's.
-func (service *Service) logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause) {
+func (service *Service) logEnded(playbackID, titleID, versionID string, positionMs int64, reason Refusal, why cause, app string) {
 	titleID, versionID = resolvedIDs(titleID, versionID)
 	service.log().Warn("a playback ended mid-film", "playback", playbackID, "title", titleID, "version", versionID,
 		"position_ms", positionMs, "reason", string(reason), "cause", why.why, "fix", why.fix)
-	countPlaybackEnded(reason, why)
+	countPlaybackEnded(reason, why, app)
 	service.recordFailure("ended", titleID, versionID, reason, why, nil)
 }

@@ -89,7 +89,7 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 	}
 	countReport(out)
 	if out.forgiven != nil {
-		service.recordRecovery(recoveryReset, playbackID, cause{}, *out.forgiven)
+		service.recordRecovery(recoveryReset, playbackID, out.app, cause{}, *out.forgiven)
 	}
 	service.emitBehind(out.behind)
 	if out.ended != nil {
@@ -99,9 +99,9 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 				"job_output_version", out.sample.version,
 				"replica_output_version", spec.OutputVersion,
 				"worker_output_versions", out.workerVersions)
-			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, jobOutputVersionMismatch)
+			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, jobOutputVersionMismatch, out.app)
 		} else {
-			service.emitFallBehind(out.notice)
+			service.emitFallBehind(out.notice, out.app)
 			why := fellBehindMachines
 			if out.notice != nil {
 				switch out.notice.cause {
@@ -111,7 +111,7 @@ func (service *Service) ReportAudio(ctx context.Context, deviceID, playbackID st
 					why = fellBehindFilm
 				}
 			}
-			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why)
+			service.logEnded(playbackID, out.ended.titleID, out.ended.versionID, out.ended.positionMs, ConversionStopped, why, out.app)
 		}
 		// This report ended the playback: cancel its own job and helpers at once
 		// so the workers do not keep encoding for an ended playback.
@@ -146,6 +146,7 @@ func planAllowsStreamMove(raw []byte) bool {
 // end waits for joining capacity on the pool, and the verdict is written in a
 // fresh transaction.
 type reportOutcome struct {
+	app              string // The reporting device's, empty once it signed out.
 	refusal          Refusal
 	profileID        string
 	ended            *fellBehindEnd
@@ -215,13 +216,14 @@ func (service *Service) report(ctx context.Context, tx pgx.Tx, deviceID, playbac
 	if err != nil {
 		return out, err
 	}
-	selectedProfile, err := people.DeviceProfileIn(ctx, tx, deviceID)
+	selectedProfile, app, err := people.DeviceProfileAppIn(ctx, tx, deviceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The device went away between its sign-in check and this report.
 		selectedProfile = ""
 	} else if err != nil {
 		return out, err
 	}
+	out.app = app
 	if wasLive && selectedProfile != "" {
 		// Self-heal concurrent startPlayback vs revoke/block/unapprove races
 		// (or transient end-disallowed errors on another replica) without
@@ -658,7 +660,9 @@ type Link struct {
 	VersionID  string
 	ProfileID  string
 	DeviceID   string
-	Plan       Plan
+	// App is the device's app, for the operator's counters.
+	App  string
+	Plan Plan
 	// PositionMs is where the playback last reported, on the version's clock.
 	PositionMs int64
 	// StoreFailing is whether its requests have found the made location failing.
@@ -692,7 +696,7 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 		if err != nil || !live {
 			return err
 		}
-		signedIn, err = people.DevicePlaybackAllowed(ctx, service.Pool, link.DeviceID, link.ProfileID)
+		signedIn, link.App, err = people.DevicePlaybackAllowed(ctx, service.Pool, link.DeviceID, link.ProfileID)
 		if err != nil || !signedIn {
 			return err
 		}
@@ -720,15 +724,16 @@ func (service *Service) OpenLink(ctx context.Context, secret string) (Link, erro
 
 // EndBecause ends a live playback for what its link found: FilmChanged,
 // FilmGone or ConversionStopped.
-func (service *Service) EndBecause(ctx context.Context, playbackID string, reason Refusal) error {
-	_, err := service.endBecause(ctx, playbackID, reason, causeOf(reason), nil)
+func (service *Service) EndBecause(ctx context.Context, link Link, reason Refusal) error {
+	_, err := service.endBecause(ctx, link, reason, causeOf(reason), nil)
 	return err
 }
 
 // endBecause is EndBecause with the cause the operator's log names, and an
 // optional hook called once, before stopWork cancels the jobs, only when this
 // call ended a live playback.
-func (service *Service) endBecause(ctx context.Context, playbackID string, reason Refusal, why cause, beforeStop func()) (bool, error) {
+func (service *Service) endBecause(ctx context.Context, link Link, reason Refusal, why cause, beforeStop func()) (bool, error) {
+	playbackID := link.PlaybackID
 	ctx, cancel := context.WithTimeout(ctx, databaseWait)
 	defer cancel()
 	rows, err := service.Pool.Query(ctx, `UPDATE playbacks SET ended_at = now(), ended_because = $2
@@ -747,7 +752,7 @@ func (service *Service) endBecause(ctx context.Context, playbackID string, reaso
 		return false, err
 	}
 	for _, each := range found {
-		service.logEnded(playbackID, each.TitleID, each.VersionID, each.PositionMs, reason, why)
+		service.logEnded(playbackID, each.TitleID, each.VersionID, each.PositionMs, reason, why, link.App)
 	}
 	if len(found) > 0 && beforeStop != nil {
 		beforeStop()

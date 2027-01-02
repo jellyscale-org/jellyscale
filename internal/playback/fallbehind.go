@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"jellyscale/internal/people"
 	"jellyscale/internal/spec"
 	"jellyscale/internal/transcode"
 )
@@ -371,11 +372,11 @@ func (service *Service) recordFallBehind(ctx context.Context, tx pgx.Tx, sample 
 
 // emitFallBehind increments the operator counter once and logs one warning
 // line after the report transaction has committed.
-func (service *Service) emitFallBehind(notice *fallBehindNotice) {
+func (service *Service) emitFallBehind(notice *fallBehindNotice, app string) {
 	if notice == nil {
 		return
 	}
-	transcode.CountFallBehind(notice.cause)
+	transcode.CountFallBehind(people.AppKind(app), notice.cause)
 	attrs := []any{
 		"spec", notice.sample.hash, "workers", notice.workers, "cause", notice.cause,
 		"film_ahead_s", float64(notice.sample.aheadMs) / 1000, "held", notice.sample.held,
@@ -401,7 +402,7 @@ func (service *Service) emitFallBehind(notice *fallBehindNotice) {
 // noteSlowEnd records an end the stream role itself found (a made location that
 // refused writes or kept failing), counting it once and naming the made location
 // in the operator's warning line.
-func (service *Service) noteSlowEnd(ctx context.Context, hash, cause string) {
+func (service *Service) noteSlowEnd(ctx context.Context, hash, cause, app string) {
 	written, workers := cause, []string(nil)
 	location := ""
 	if service.Making != nil {
@@ -412,7 +413,7 @@ func (service *Service) noteSlowEnd(ctx context.Context, hash, cause string) {
 			written, workers = recorded, named
 		}
 	}
-	transcode.CountFallBehind(written)
+	transcode.CountFallBehind(people.AppKind(app), written)
 	if written == "store" {
 		slog.Warn("a conversion fell behind real time because the made location could not keep up and its playback ended",
 			"spec", hash, "workers", workers, "cause", written, "made_location", location)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -58,24 +59,41 @@ func activeGauge(t *testing.T, pool *pgxpool.Pool) map[string]float64 {
 			out[labels] = n
 		}
 	}
-	for _, labels := range []string{
-		`delivery="file",state="playing"`, `delivery="converted",state="playing"`, `delivery="reencoded",state="playing"`,
-		`delivery="file",state="paused"`, `delivery="converted",state="paused"`, `delivery="reencoded",state="paused"`,
-	} {
-		if _, ok := out[labels]; !ok {
-			t.Errorf("/metrics has no jellyscale_playbacks_active{%s}", labels)
-		}
-	}
 	return out
 }
 
-// Active playbacks are read from Postgres at scrape time, by state and delivery
-// kind, and only live ones are counted.
-func TestActivePlaybacksAreGaugedByStateAndDelivery(t *testing.T) {
+// signedInDevice is a device of its own account, signed in as the app given.
+func signedInDevice(t *testing.T, pool *pgxpool.Pool, app string) string {
+	t.Helper()
+	ctx := context.Background()
+	account, profile, device := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO accounts (id, issuer, subject, name, groups, approved) VALUES ($1::uuid, 'https://idp.test', $2, 'Test Viewer', '{}', true)`, []any{account, account}},
+		{`INSERT INTO profiles (id, account_id, name, limited) VALUES ($1::uuid, $2::uuid, 'Default', false)`, []any{profile, account}},
+		// A web device, and no other, has a page key.
+		{`INSERT INTO devices (id, account_id, profile_id, app, issuer, client_id, credential_hash, page_key_hash)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'https://idp.test', 'jellyscale', $5, CASE WHEN $4 = 'web' THEN $5::bytea END)`,
+			[]any{device, account, profile, app, []byte(uuid.NewString())[:32]}},
+	} {
+		if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return device
+}
+
+// Active playbacks are read from Postgres at scrape time, by app, state and
+// delivery kind, and only live ones are counted. Every series is there, at zero
+// where nothing plays. A device of no known app, and one that signed out while
+// its playback still runs, count as other.
+func TestActivePlaybacksAreGaugedByAppStateAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	pool := ownPlaybackPool(t)
-	titleID, deviceID := uuid.NewString(), uuid.NewString()
-	insert := func(plan string, paused, live bool) {
+	titleID := uuid.NewString()
+	insert := func(device, plan string, paused, live bool) {
 		t.Helper()
 		reported := "now() - interval '10 seconds'"
 		ended := "NULL"
@@ -87,37 +105,70 @@ func TestActivePlaybacksAreGaugedByStateAndDelivery(t *testing.T) {
 		}
 		_, err := pool.Exec(ctx, `INSERT INTO playbacks (link_hash, device_id, profile_id, title_id, version_id, plan, file_start_ms, position_ms, paused, reported_at, ended_at)
 			VALUES ($1, $2::uuid, gen_random_uuid(), $3::uuid, gen_random_uuid(), $4::jsonb, 0, 0, $5, `+reported+`, `+ended+`)`,
-			[]byte(uuid.NewString()), deviceID, titleID, plan, paused)
+			[]byte(uuid.NewString()), device, titleID, plan, paused)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	livePlans := []struct {
-		plan   string
-		paused bool
-	}{
-		{`{}`, false}, {`{"delivery":""}`, true},
-		{`{"delivery":"hls","reencoded":false}`, false}, {`{"delivery":"hls","reencoded":false}`, true},
-		{`{"delivery":"hls","reencoded":true}`, false}, {`{"delivery":"hls","reencoded":true}`, true},
+
+	want := map[string]float64{}
+	for _, app := range []string{"web", "android-tv", "android-mobile", "apple-mobile", "other"} {
+		for _, state := range []string{"playing", "paused"} {
+			for _, delivery := range []string{"file", "converted", "reencoded"} {
+				want[fmt.Sprintf(`app=%q,delivery=%q,state=%q`, app, delivery, state)] = 0
+			}
+		}
 	}
-	for _, each := range livePlans {
-		insert(each.plan, each.paused, true)
+	check := func(when string) {
+		t.Helper()
+		got := activeGauge(t, pool)
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: jellyscale_playbacks_active = %v, want %v", when, got, want)
+		}
+	}
+	check("with nothing playing")
+
+	web := signedInDevice(t, pool, "web")
+	for _, each := range []struct {
+		device, app, plan, delivery string
+		paused                      bool
+	}{
+		{web, "web", `{}`, "file", false},
+		// A second playback of one app adds to its series.
+		{signedInDevice(t, pool, "web"), "web", `{"delivery":""}`, "file", false},
+		{signedInDevice(t, pool, "android-tv"), "android-tv", `{"delivery":"hls","reencoded":false}`, "converted", false},
+		{signedInDevice(t, pool, "android-mobile"), "android-mobile", `{"delivery":"hls","reencoded":true}`, "reencoded", true},
+		{signedInDevice(t, pool, "apple-mobile"), "apple-mobile", `{"delivery":""}`, "file", true},
+		{signedInDevice(t, pool, "a-name-an-app-made-up"), "other", `{"delivery":"hls","reencoded":false}`, "converted", true},
+		// No device row: it signed out while this playback still runs.
+		{uuid.NewString(), "other", `{"delivery":"hls","reencoded":true}`, "reencoded", false},
+	} {
+		insert(each.device, each.plan, each.paused, true)
+		state := "playing"
+		if each.paused {
+			state = "paused"
+		}
+		want[fmt.Sprintf(`app=%q,delivery=%q,state=%q`, each.app, each.delivery, state)]++
 	}
 	// An ended playback and a silent one are not live, even with fresh-looking fields.
-	insert(`{}`, false, false)
-	insert(`{"delivery":"hls","reencoded":false}`, true, false)
+	insert(web, `{}`, false, false)
+	insert(web, `{"delivery":"hls","reencoded":false}`, true, false)
 
-	got := activeGauge(t, pool)
-	for labels, n := range got {
-		if n != 1 {
-			t.Errorf("jellyscale_playbacks_active{%s} = %v, want 1", labels, n)
-		}
+	check("with playbacks of every app")
+	total := 0.0
+	for _, n := range activeGauge(t, pool) {
+		total += n
+	}
+	if total != 7 {
+		t.Errorf("the gauge counts %v playbacks across apps, want the 7 live ones", total)
 	}
 	// The scrape carries no identity.
 	recorder := httptest.NewRecorder()
 	metrics.Handler(Collectors(pool, Silence)...).ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
-	if strings.Contains(recorder.Body.String(), titleID) || strings.Contains(recorder.Body.String(), deviceID) {
-		t.Error("/metrics carries a title or device id")
+	for _, forbidden := range []string{titleID, web, "a-name-an-app-made-up"} {
+		if strings.Contains(recorder.Body.String(), forbidden) {
+			t.Errorf("/metrics carries %q", forbidden)
+		}
 	}
 }
 

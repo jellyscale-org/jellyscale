@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -445,6 +446,35 @@ func checkDirectClusterSum(expr string, metricName string) bool {
 	return suffix.MatchString(expr)
 }
 
+// maxDroppingLabel is the label of a cluster-wide gauge that a max by over it
+// leaves out, so that series which add up are collapsed to the largest.
+func maxDroppingLabel(expr, metricName string, info *metricInfo) string {
+	by := regexp.MustCompile(`\bmax\s+by\s*\(([^)]*)\)\s*\(\s*` + regexp.QuoteMeta(metricName) + `\b`)
+	for _, m := range by.FindAllStringSubmatch(expr, -1) {
+		kept := map[string]bool{}
+		for _, part := range strings.Split(m[1], ",") {
+			kept[strings.TrimSpace(part)] = true
+		}
+		for label := range info.labels {
+			if !kept[label] {
+				return label
+			}
+		}
+	}
+	return ""
+}
+
+// ignoresAppFilter reports a use of a metric that the app variable would not narrow.
+func ignoresAppFilter(expr, ref string) bool {
+	uses := regexp.MustCompile(`\b` + ref + `\b(?:\{[^}]*\})?`)
+	for _, use := range uses.FindAllString(expr, -1) {
+		if !strings.Contains(use, `app=~"$app"`) {
+			return true
+		}
+	}
+	return false
+}
+
 func collectAllPanels(panels []dashboardPanel) []dashboardPanel {
 	var all []dashboardPanel
 	for _, p := range panels {
@@ -504,6 +534,17 @@ func TestGrafanaDashboard(t *testing.T) {
 		}
 	}
 
+	hasAppVar := false
+	for _, v := range dash.Templating.List {
+		if v.Name == "app" && v.Type == "query" {
+			hasAppVar = true
+		}
+	}
+	if !hasAppVar {
+		t.Error("dashboard must let an operator filter by a template variable named \"app\"")
+	}
+	playbacksByApp := false
+
 	seenIDs := map[int]bool{}
 	referenced := map[string]bool{}
 	exported := exportedMetrics(t, "..")
@@ -562,6 +603,17 @@ func TestGrafanaDashboard(t *testing.T) {
 				}
 				referenced[base] = true
 				info := exported[base]
+				if info.labels["app"] && ignoresAppFilter(expr, ref) {
+					t.Errorf("panel %q target %s reads %q without the app filter: %s", p.Title, target.RefID, ref, expr)
+				}
+				if slices.Contains(clusterWideGauges, base) {
+					if label := maxDroppingLabel(expr, ref, info); label != "" {
+						t.Errorf("panel %q target %s takes max over %q across its %q series, which undercounts: %s", p.Title, target.RefID, ref, label, expr)
+					}
+				}
+				if base == "jellyscale_playbacks_active" && strings.HasPrefix(expr, "sum by (app) ") {
+					playbacksByApp = true
+				}
 				if info.histogram {
 					hasHistogram = true
 				}
@@ -596,6 +648,10 @@ func TestGrafanaDashboard(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	if !playbacksByApp {
+		t.Error("dashboard must show active playbacks by app")
 	}
 
 	// Verify every exported metric is either graphed or explicitly omitted.

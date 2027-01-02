@@ -42,28 +42,28 @@ func TestPlaybackEventsAreCountedByPublishedReasonAndCause(t *testing.T) {
 	service := &Service{}
 	refusal := FilmUnreadable
 	why := causeOf(refusal)
-	refusedBefore := counterValue(t, playRefusals.WithLabelValues(string(refusal), why.code))
-	service.logPlayRefused(titleID, versionID, refusal, why, nil)
-	if got := counterValue(t, playRefusals.WithLabelValues(string(refusal), why.code)) - refusedBefore; got != 1 {
+	refusedBefore := counterValue(t, playRefusals.WithLabelValues("other", string(refusal), why.code))
+	service.logPlayRefused(titleID, versionID, refusal, why, "", nil)
+	if got := counterValue(t, playRefusals.WithLabelValues("other", string(refusal), why.code)) - refusedBefore; got != 1 {
 		t.Errorf("a refused Play added %v refusals, want 1", got)
 	}
 	endedReason := FilmChanged
 	endedWhy := causeOf(endedReason)
-	endedBefore := counterValue(t, playbackEnds.WithLabelValues(string(endedReason), endedWhy.code))
-	service.logEnded(playbackID, titleID, versionID, 1000, endedReason, endedWhy)
-	if got := counterValue(t, playbackEnds.WithLabelValues(string(endedReason), endedWhy.code)) - endedBefore; got != 1 {
+	endedBefore := counterValue(t, playbackEnds.WithLabelValues("other", string(endedReason), endedWhy.code))
+	service.logEnded(playbackID, titleID, versionID, 1000, endedReason, endedWhy, "")
+	if got := counterValue(t, playbackEnds.WithLabelValues("other", string(endedReason), endedWhy.code)) - endedBefore; got != 1 {
 		t.Errorf("a mid-film end added %v ended, want 1", got)
 	}
 	// An unknown reason and cause use the bounded fallbacks, never the dynamic values.
-	unknownBefore := counterValue(t, playRefusals.WithLabelValues("unknown", "other"))
-	countPlayRefusal(Refusal(dynamic+" reason"), cause{code: dynamic + " code", why: dynamic + " cause"})
-	if got := counterValue(t, playRefusals.WithLabelValues("unknown", "other")) - unknownBefore; got != 1 {
+	unknownBefore := counterValue(t, playRefusals.WithLabelValues("other", "unknown", "other"))
+	countPlayRefusal(Refusal(dynamic+" reason"), cause{code: dynamic + " code", why: dynamic + " cause"}, dynamic)
+	if got := counterValue(t, playRefusals.WithLabelValues("other", "unknown", "other")) - unknownBefore; got != 1 {
 		t.Errorf("an unknown reason and cause added %v, want 1 under unknown/other", got)
 	}
 	// A known reason with no named cause falls back to other.
-	otherBefore := counterValue(t, playRefusals.WithLabelValues(string(FilmGone), "other"))
-	countPlayRefusal(FilmGone, cause{})
-	if got := counterValue(t, playRefusals.WithLabelValues(string(FilmGone), "other")) - otherBefore; got != 1 {
+	otherBefore := counterValue(t, playRefusals.WithLabelValues("other", string(FilmGone), "other"))
+	countPlayRefusal(FilmGone, cause{}, "")
+	if got := counterValue(t, playRefusals.WithLabelValues("other", string(FilmGone), "other")) - otherBefore; got != 1 {
 		t.Errorf("a cause without an identifier added %v, want 1 under other", got)
 	}
 

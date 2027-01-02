@@ -35,6 +35,8 @@ type Who struct {
 
 // Request is a Play, for a title Finding has found for the viewer.
 type Request struct {
+	// App is the app of the device asking, for the operator's counters.
+	App     string
 	TitleID string
 	// Versions are the title's, as its details list them.
 	Versions                      []collection.Version

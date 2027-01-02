@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"jellyscale/internal/db"
 )
@@ -21,6 +23,39 @@ const (
 )
 
 var idShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// OtherApp is the kind of an app that is none of the kinds AppKinds names.
+const OtherApp = "other"
+
+// AppKinds is the closed list of kinds of app: each one a device signs in as,
+// and other.
+func AppKinds() []string {
+	return slices.Concat([]string{WebApp}, tvApps, phoneApps, []string{OtherApp})
+}
+
+// AppKind is the kind in AppKinds of a device's app value.
+func AppKind(app string) string {
+	if slices.Contains(AppKinds(), app) {
+		return app
+	}
+	return OtherApp
+}
+
+// DeviceApps is the app of each of the devices, by id. A device that has signed
+// out is gone, and left out.
+func DeviceApps(ctx context.Context, pool *pgxpool.Pool, deviceIDs []string) (map[string]string, error) {
+	rows, err := pool.Query(ctx, `SELECT id::text, app FROM devices WHERE id = ANY($1::uuid[])`, deviceIDs)
+	if err != nil {
+		return nil, err
+	}
+	apps := map[string]string{}
+	var id, app string
+	_, err = pgx.ForEachRow(rows, []any{&id, &app}, func() error {
+		apps[id] = app
+		return nil
+	})
+	return apps, err
+}
 
 // Viewer is who a request's credential names.
 type Viewer struct {

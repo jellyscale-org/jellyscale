@@ -40,7 +40,7 @@ func TestWaitOutOnRetiredStreamReturnsStreamMovedAndChargesNothing(t *testing.T)
 	}
 	expired := make(chan struct{})
 	close(expired)
-	startedBefore := counterValue(t, recoveries.WithLabelValues("started", storeKeptFailing.code))
+	startedBefore := counterValue(t, recoveries.WithLabelValues("other", "started", storeKeptFailing.code))
 
 	var got error
 	lines := logged(t, func() {
@@ -53,7 +53,7 @@ func TestWaitOutOnRetiredStreamReturnsStreamMovedAndChargesNothing(t *testing.T)
 	if len(lines) != 0 {
 		t.Fatalf("retired stream waitOut logged %v, want nothing", lines)
 	}
-	if added := counterValue(t, recoveries.WithLabelValues("started", storeKeptFailing.code)) - startedBefore; added != 0 {
+	if added := counterValue(t, recoveries.WithLabelValues("other", "started", storeKeptFailing.code)) - startedBefore; added != 0 {
 		t.Fatalf("retired stream waitOut counted %v started incidents, want 0", added)
 	}
 	var charged bool
