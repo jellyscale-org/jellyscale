@@ -776,6 +776,13 @@ func lowest(cmd *exec.Cmd) bool {
 	return true
 }
 
+// away says that the films location does not answer, or lists nothing.
+func (w *Worker) away(ctx context.Context, location string) bool {
+	films, err := w.Media(location)
+	checked, ok := films.(collection.Files)
+	return err != nil || ok && !collection.Answers(ctx, checked)
+}
+
 // prepare is one pass of the preparer, which one worker a sweep period runs: it lets go of the renditions of file
 // versions that are gone from these copies, and queues the next rendition to make, if a worker has room for it and
 // the made location's budget has room for all of it. It queues one at a time, and nothing while one waits for a
@@ -791,11 +798,7 @@ func (w *Worker) prepareAt(ctx context.Context, only string) error {
 		return err
 	}
 	// Nothing new is queued for a location that does not answer, or lists nothing.
-	locations := slices.DeleteFunc(prepareLocations(w.Prepare, w.PrepareHDR), func(location string) bool {
-		films, err := w.Media(location)
-		checked, ok := films.(collection.Files)
-		return err != nil || ok && !collection.Answers(ctx, checked)
-	})
+	locations := slices.DeleteFunc(prepareLocations(w.Prepare, w.PrepareHDR), func(location string) bool { return w.away(ctx, location) })
 	if len(locations) == 0 {
 		return nil
 	}

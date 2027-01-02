@@ -58,6 +58,7 @@ type ChapterSettings struct {
 	Locations []string
 	// MadeBudget is how many bytes the made store may hold and still take more of them; 0 is no limit.
 	MadeBudget int64
+	Away       []string // Locations that do not answer now: nothing new is made from them.
 }
 
 // chapterFrameTimeout bounds the read of one frame, which seeks into the file
@@ -114,19 +115,23 @@ func ChapterDigest(key string) string {
 // are used); when they are not wanted but it has a row; or when its row has no
 // source any more (it was removed). A source whose row is done for its file
 // costs nothing, and one that waits to be checked or read keeps what it has
-// while pictures are wanted. While the made store is full, a source is queued
-// only to remove what it has of another file version. A job that is queued or
-// running is left alone, and one that failed waits an hour: what failed it, such
-// as a store that is down, would otherwise use up the file's attempts at once.
+// while pictures are wanted. Nothing is made from a location that is away, or
+// from a copy that is left alone because its store did not give it; what there
+// is stays. While the made store is full, a source is queued only to remove
+// what it has of another file version. A job that is queued or running is left
+// alone, and one that failed waits an hour: what failed it, such as ffmpeg being
+// killed, would otherwise use up the file's attempts at once.
 func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, settings ChapterSettings) error {
 	const wanted = `COALESCE(m.location = ANY($1::text[]), false)`
+	// Not a part of wanted: pictures that are not wanted are removed.
+	const readable = `(m.retry_at IS NULL OR m.retry_at <= clock_timestamp()) AND NOT COALESCE(m.location = ANY($4::text[]), false)`
 	_, err := pool.Exec(ctx, `INSERT INTO subtitle_jobs (key, kind, item_id, source_id, idx, priority, location)
 		SELECT 'chapters/' || id, 'chapters', id, id, 0, $2, location FROM (
 			SELECT m.id::text AS id, COALESCE(m.location, '') AS location
 			FROM checked_sources m LEFT JOIN chapter_images c ON c.source_id = m.id
 			WHERE (NOT `+wanted+` OR `+tracksKnownSQL+`) AND CASE WHEN `+wanted+` AND `+picturableSQL+`
 				THEN CASE WHEN `+fmt.Sprintf(madeFullSQL, 3)+` THEN c.etag <> m.object_etag
-					ELSE c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done' END
+					ELSE `+readable+` AND (c.source_id IS NULL OR c.etag <> m.object_etag OR c.state <> 'done') END
 				ELSE c.source_id IS NOT NULL END
 			UNION ALL
 			SELECT c.source_id::text, '' FROM chapter_images c LEFT JOIN media_sources m ON m.id = c.source_id
@@ -137,7 +142,25 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, settings Chap
 			priority = excluded.priority, location = excluded.location
 		WHERE subtitle_jobs.state = 'done'
 			OR (subtitle_jobs.state = 'failed' AND subtitle_jobs.ended_at < now() - interval '1 hour')`,
-		settings.Locations, ChapterPriority, settings.MadeBudget)
+		settings.Locations, ChapterPriority, settings.MadeBudget, settings.Away)
+	return err
+}
+
+// CountedStart is how a chapter job fails after it counted a start against its
+// file version. A caller that finds the failure says nothing about the file,
+// such as a store out of reach, gives the start back.
+type CountedStart struct {
+	Source, Version string
+	Err             error
+}
+
+func (s *CountedStart) Error() string { return s.Err.Error() }
+func (s *CountedStart) Unwrap() error { return s.Err }
+
+// GiveBack takes the start off the file version's count.
+func (s *CountedStart) GiveBack(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `UPDATE chapter_images SET attempts = attempts - 1
+		WHERE source_id = $1 AND etag = $2 AND state = 'making' AND attempts > 0`, s.Source, s.Version)
 	return err
 }
 
@@ -154,9 +177,11 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, settings Chap
 //
 // The row says 'making' from the first statement and counts the start as an
 // attempt. A picture in its keys is served whatever the row says. The count is
-// given back only when the job is cancelled with ErrMadeWay, which says nothing
-// about the file, and not for a worker that is stopping nor for a store that is
-// down: that is what keeps starts at most 3 for a file version. If a
+// given back when the job is cancelled with ErrMadeWay, which says nothing about
+// the file. Any other failure after the count is a *CountedStart, for the caller
+// to give back if the film or a store was out of reach. The rest count, a worker
+// that is stopping among them: that is what keeps starts at most 3 for a file
+// version that can be read. If a
 // replacement file moved the row on meanwhile, the final statement writes
 // nothing, and the next job's sweep deletes these pictures, as it does any the
 // row does not name.
@@ -168,7 +193,7 @@ func EnqueueChapterImages(ctx context.Context, pool *pgxpool.Pool, settings Chap
 // records the version as done with none, so nothing is left behind and nothing
 // more is read until the file changes. The cap is checked here, not in the
 // queue, so a job a worker takes over after a lapsed lease is held to it too.
-func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, settings ChapterSettings, openStore func(uri string) (store.Store, error), log *slog.Logger) error {
+func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, settings ChapterSettings, openStore func(uri string) (store.Store, error), log *slog.Logger) (ended error) {
 	pool := sources.Pool
 	var mediaURI, etag, key, rowEtag string
 	var size int64
@@ -237,13 +262,16 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, s
 			return err
 		}
 		defer func() {
+			start := &CountedStart{Source: sourceID, Version: etag, Err: ended}
 			if !errors.Is(context.Cause(ctx), ErrMadeWay) {
+				if ended != nil {
+					ended = start
+				}
 				return
 			}
 			back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if _, err := pool.Exec(back, `UPDATE chapter_images SET attempts = attempts - 1
-				WHERE source_id = $1 AND etag = $2 AND state = 'making' AND attempts > 0`, sourceID, etag); err != nil {
+			if err := start.GiveBack(back, pool); err != nil {
 				log.Warn("chapter images: giving back the attempt of a job that made way failed", "source", sourceID, "error", err)
 			}
 		}()
@@ -275,7 +303,7 @@ func SyncChapterImages(ctx context.Context, sources *Sources, sourceID string, s
 	if gaveUp {
 		_, err := pool.Exec(ctx, "UPDATE chapter_images SET state = 'done', keys = '{}' WHERE source_id = $1 AND etag = $2", sourceID, etag)
 		if err == nil {
-			log.Warn("chapter images given up: making started the most times allowed for this file version, whatever stopped it (a bad file, or a store that was down); to try again turn chapter pictures off and on across two queueings", "source", sourceID, "attempts", attempts)
+			log.Warn("chapter images given up: making started the most times allowed for this file version without finishing (a bad file, or a job that was killed or hung); to try again turn chapter pictures off and on across two queueings", "source", sourceID, "attempts", attempts)
 		}
 		return err
 	}
