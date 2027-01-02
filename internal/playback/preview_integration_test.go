@@ -276,35 +276,37 @@ func TestPlayabilityWithNothingToPreview(t *testing.T) {
 	}
 }
 
-// Play makes the prepared rendition itself only where no qualified GPU can run
-// live and a machine holds it, and that sends the default sound converted, not
-// the one the live conversion copies. The preview names what an idle server of
-// each kind would play.
+// Play makes a 4K HDR prepared rendition itself where a machine holds it, and
+// that one stream sends the default sound converted, not the one the live
+// conversion copies. The preview names what an idle server of each kind would
+// play.
 func TestPlayabilityPreviewsTheSoundAnIdleServerOfItsKindSends(t *testing.T) {
 	deploy := started(t, map[string][]byte{
 		"Quiet Harbour (2004).mp4": titledTracks(t, ".mp4", "3840x2160", []string{"eng Surround", "eng Stereo"}, nil,
-			"-ac", "2", "-c:a:0", "ac3", "-c:v", "libx265", "-tag:v", "hvc1", "-x265-params", "keyint=48:log-level=error"),
+			"-ac", "2", "-c:a:0", "ac3", "-c:v", "libx265", "-tag:v", "hvc1", "-pix_fmt", "yuv420p10le",
+			"-x265-params", "keyint=48:log-level=error:colorprim=bt2020:colormatrix=bt2020nc:transfer=smpte2084:hdr10=1"),
 	}, onDemandOptions(2)...)
-	optInOnDemand(deploy)
+	deploy.apiService.PrepareHDR = []string{"films"}
+	deploy.sql(`UPDATE readings SET keyframes = NULL`) // A copy of the picture would need them.
 	title := deploy.filmID("Quiet Harbour")
 	sounds, _ := deploy.trackIDs(title)
 	surround, stereo := sounds[0], sounds[1]
+	device := hlsHDRDevice(capVideo("hevc", []string{"main-10"}, 156, 3840, 2160, "hdr10", "hlg"))
 	deploy.worker.Terminate()
+
 	for _, server := range []struct {
-		kind    string
-		cores   float64
-		classes string
-		sound   string
+		kind  string
+		cores float64
+		sound string
 	}{
-		{"a machine that holds the prepared rendition", 64, `{}`, surround},
-		{"a machine too slow for it", 1.8, `{}`, stereo},
-		{"a qualified GPU", 64, `{"gpu_enc_h264_vaapi_full": 1, "gpu_rc_vbr": 1, "gpu_vpp_scale": 1}`, stereo},
+		{"a machine that holds the prepared rendition", 64, surround},
+		{"a machine too slow for it", 18, stereo},
 	} {
 		deploy.sql(`DELETE FROM transcode_jobs`)
 		deploy.sql(`DELETE FROM transcode_nodes WHERE roles = 'worker'`)
-		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget, class_cores)
-			VALUES ('fake-worker', 'worker', $1, 4, $1, now(), $2, 8589934592, 8589934592, $3::jsonb)`, server.cores, spec.OutputVersion, server.classes)
-		deploy.wantPreviewed(server.kind, title, mp4Browser(), nil, server.sound, "", nil)
+		deploy.sql(`INSERT INTO transcode_nodes (id, roles, cores, slots, start_cores, seen_at, output_version, memory_budget, scratch_budget)
+			VALUES ('fake-worker', 'worker', $1, 4, $1, now(), $2, 8589934592, 8589934592)`, server.cores, spec.OutputVersion)
+		deploy.wantPreviewed(server.kind, title, device, nil, server.sound, "", nil)
 	}
 }
 
