@@ -308,20 +308,22 @@ func TestPlayabilityPreviewsTheSoundAnIdleServerOfItsKindSends(t *testing.T) {
 	}
 }
 
+// logged is what an in-process server says to the operator while run runs.
+func logged(run func()) string {
+	previous := slog.Default()
+	var out bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+	defer slog.SetDefault(previous)
+	run()
+	return out.String()
+}
+
 // A preview is no play, so it tells the operator of none.
 func TestPlayabilityPreviewTellsTheOperatorOfNoPlay(t *testing.T) {
 	// In process, so that what it logs is read without waiting on a pipe.
 	deploy := started(t, map[string][]byte{"Static Sea (2004).mp4": detailed(t)}, onDemandOptions(2)...)
 	title := deploy.filmID("Static Sea")
 	capped := map[string]any{"maxBitrate": 1_968_000}
-	logged := func(run func()) string {
-		previous := slog.Default()
-		var out bytes.Buffer
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
-		defer slog.SetDefault(previous)
-		run()
-		return out.String()
-	}
 	previewed := logged(func() { deploy.wouldPlay(title, mp4Browser(), capped) })
 	played := logged(func() { deploy.playsKept(title, mp4Browser(), capped) })
 	for _, line := range []string{"a film plays re-encoded", "a capped film's own picture is not sent"} {
@@ -331,5 +333,55 @@ func TestPlayabilityPreviewTellsTheOperatorOfNoPlay(t *testing.T) {
 		if !strings.Contains(played, line) {
 			t.Errorf("Play did not log %q:\n%s", line, played)
 		}
+	}
+}
+
+// The server's largest picture holds a preview as it holds Play: the version, the
+// sound, what became of the kept choice, and a refusal that names the limit.
+func TestPlayabilityPreviewsUnderTheServersSizeLimit(t *testing.T) {
+	const name = "Twin Bay (2004)/Twin Bay (2004) - "
+	// In process, so that what it logs is read without waiting on a pipe.
+	options := append(onDemandOptions(2), func(deploy *rig) { deploy.lines = append(deploy.lines, "playback.maxPicture = 214x120") })
+	deploy := started(t, map[string][]byte{
+		name + "180p.mkv":     titledTracks(t, ".mkv", "320x180", []string{"eng", "por"}, nil),
+		name + "120p.mkv":     titledTracks(t, ".mkv", "214x120", []string{"eng"}, nil),
+		"Wide Bay (2004).mkv": titledTracks(t, ".mkv", "320x180", []string{"eng"}, nil),
+	}, options...)
+	title := deploy.filmID("Twin Bay")
+	larger, smaller := deploy.versionOfHeight(title, 180), deploy.versionOfHeight(title, 120)
+	var por string
+	for _, each := range deploy.versions(title) {
+		for _, track := range each.Tracks {
+			if track.Language == "por" {
+				por = track.ID
+			}
+		}
+	}
+	deploy.keeps(title, map[string]any{"audioTrackId": por})
+
+	// A device that takes only files gets no smaller picture made for it.
+	deploy.wantPreviewed("the version within the limit", title, phone(), nil,
+		deploy.firstSound(title, smaller), "", map[string]string{"audio": "no-match"})
+	if got := deploy.wouldPlay(title, phone(), nil); got == nil || got.VersionID != smaller {
+		t.Errorf("previews %+v, want version %s", got, smaller)
+	}
+	deploy.wantPreviewed("the larger version, made small enough", title, mp4Browser(),
+		map[string]any{"versionId": larger}, por, "", map[string]string{"audio": "used"})
+
+	wide := deploy.filmID("Wide Bay")
+	var previewed *keptPlay
+	said := logged(func() { previewed = deploy.wouldPlay(wide, phone(), nil) })
+	if previewed != nil {
+		t.Errorf("a film only over the limit previews %+v", previewed)
+	}
+	if strings.Contains(said, "a Play was refused") {
+		t.Errorf("a preview logged a refused Play:\n%s", said)
+	}
+	said = logged(func() {
+		wantRefused(t, "a film only over the limit", deploy.play(deploy.credential, map[string]any{"titleId": wide, "device": phone()}),
+			http.StatusUnprocessableEntity, "server-picture-limit-not-met", "ask-operator")
+	})
+	if !strings.Contains(said, "a Play was refused") {
+		t.Errorf("Play logged no refusal:\n%s", said)
 	}
 }
