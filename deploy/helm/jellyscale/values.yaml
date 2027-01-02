@@ -242,7 +242,7 @@ worker:
   #      leave hostPath.enabled: false and set resourceName:
   #        Intel VAAPI: gpu.intel.com/i915 (driver included in linux/amd64 image)
   #        AMD VAAPI:   amd.com/gpu        (requires image rebuilt with AMD VAAPI driver)
-  #        NVIDIA:      nvidia.com/gpu     (requires image rebuilt with NVIDIA driver)
+  #        NVIDIA:      not used yet; NVIDIA nodes convert on the processor
   gpu:
     enabled: false
     # Vendor device-plugin resource request/limit (ignored when hostPath.enabled is true).

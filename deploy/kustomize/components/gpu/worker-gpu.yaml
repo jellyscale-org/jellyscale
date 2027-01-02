@@ -1,5 +1,6 @@
 # Replace gpu.intel.com/i915 with a resource your cluster's device plugin
-# advertises (for example gpu.intel.com/i915, amd.com/gpu, or nvidia.com/gpu).
+# advertises (for example gpu.intel.com/i915 or amd.com/gpu). NVIDIA GPUs are not
+# used yet; NVIDIA nodes convert on the processor.
 # Jellyscale never reads the resource name: discovery probes /dev/dri/renderD*.
 # If your device plugin does not grant UID 1000 group access to the render node,
 # also add template.spec.securityContext.supplementalGroups: [<render-gid>].
